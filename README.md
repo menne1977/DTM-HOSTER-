@@ -86,3 +86,9 @@ mit scharfer Spur (Rec an der Spur, ohne oben Rec) hoerst du sie live.
 - Unter den Spuren: Pfeile < > (Ansicht nach links/rechts), Zoom -, Zoom +, "Alles zeigen", "Folgen" (Ansicht laeuft beim Abspielen mit) und eine Bildlaufleiste.
 - Mausrad: Cmd (Mac) / Strg (Windows) + Mausrad = Zoom an der Mausposition; Umschalt + Mausrad oder seitlich wischen (Trackpad) = links/rechts; normales Mausrad = Spuren hoch/runter.
 - Tasten: Pfeil links/rechts = Ansicht verschieben, Pos1 = zum Anfang.
+
+## Version 0.9: weniger CPU-Last
+- Schutz vor "Denormals" im Audio-Thread (auf Intel-Macs ein haeufiger Grund fuer hohe CPU-Last).
+- Warnung, wenn Eingang und Ausgang verschiedene Geraete sind (macOS rechnet dann einen Zwischen-Puffer: viel CPU und Latenz).
+- Das im Audio-Fenster gewaehlte Interface bleibt gespeichert. Fehlt es beim Start (z. B. USB ab), nimmt die App es automatisch wieder, sobald es da ist.
+- Pegel- und Metronom-Anzeige werden nur neu gezeichnet, wenn sich etwas aendert.

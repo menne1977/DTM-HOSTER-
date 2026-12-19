@@ -150,8 +150,12 @@ public:
     int blockSize = 512;
 
     //==============================================================================
+    // vom Benutzer gewaehltes Interface (bleibt gespeichert, auch wenn es mal fehlt)
+    std::unique_ptr<XmlElement> preferredAudio;
+
     void start (XmlElement* savedAudioState)
     {
+        if (savedAudioState != nullptr) preferredAudio = std::make_unique<XmlElement> (*savedAudioState);
         auto err = deviceManager.initialise (32, 32, savedAudioState, true);
         if (err.isNotEmpty())
             DBG ("Audio: " + err);
@@ -202,6 +206,7 @@ public:
                                            float* const* out, int numOut, int n,
                                            const AudioIODeviceCallbackContext&) override
     {
+        ScopedNoDenormals noDenormals;    // wichtig auf Intel-CPUs: sehr kleine Zahlen bremsen sonst stark
         for (int c = 0; c < numOut; ++c)
             FloatVectorOperations::clear (out[c], n);
 
@@ -784,6 +789,35 @@ public:
     }
 
     //==============================================================================
+    // Gewuenschtes Interface wieder oeffnen, sobald es verfuegbar ist
+    bool tryReopenPreferred()
+    {
+        if (preferredAudio == nullptr) return false;
+        const String wantOut = preferredAudio->getStringAttribute ("audioOutputDeviceName");
+        const String wantIn  = preferredAudio->getStringAttribute ("audioInputDeviceName");
+        auto cur = deviceManager.getAudioDeviceSetup();
+        if (wantOut.isEmpty() || (cur.outputDeviceName == wantOut && (wantIn.isEmpty() || cur.inputDeviceName == wantIn)))
+            return false;
+
+        auto* type = deviceManager.getCurrentDeviceTypeObject();
+        if (type == nullptr) return false;
+        type->scanForDevices();
+        if (! type->getDeviceNames (false).contains (wantOut)) return false;
+        if (wantIn.isNotEmpty() && ! type->getDeviceNames (true).contains (wantIn)) return false;
+
+        AudioDeviceManager::AudioDeviceSetup st = cur;
+        st.outputDeviceName = wantOut;
+        st.inputDeviceName = wantIn;
+        if (preferredAudio->hasAttribute ("audioDeviceRate"))       st.sampleRate = preferredAudio->getDoubleAttribute ("audioDeviceRate");
+        if (preferredAudio->hasAttribute ("audioDeviceBufferSize")) st.bufferSize = preferredAudio->getIntAttribute ("audioDeviceBufferSize");
+        st.useDefaultInputChannels = st.useDefaultOutputChannels = true;
+        if (preferredAudio->hasAttribute ("audioDeviceInChans"))
+        { st.inputChannels.parseString (preferredAudio->getStringAttribute ("audioDeviceInChans"), 2); st.useDefaultInputChannels = false; }
+        if (preferredAudio->hasAttribute ("audioDeviceOutChans"))
+        { st.outputChannels.parseString (preferredAudio->getStringAttribute ("audioDeviceOutChans"), 2); st.useDefaultOutputChannels = false; }
+        return deviceManager.setAudioDeviceSetup (st, true).isEmpty();
+    }
+
     StringArray getInputNames() const
     {
         StringArray names;
@@ -1200,7 +1234,9 @@ public:
     {
         auto root = createState (true);
         root->setTagName ("DTMHoster");
-        if (auto st = deviceManager.createStateXml())
+        if (preferredAudio != nullptr)
+            root->addChildElement (new XmlElement (*preferredAudio));
+        else if (auto st = deviceManager.createStateXml())
             root->addChildElement (st.release());
         root->setAttribute ("session", sessionDir.getFullPathName());
         root->setAttribute ("song", songName);

@@ -367,6 +367,19 @@ class LevelMeter : public Component
 {
 public:
     std::function<std::pair<float, float>()> source;
+
+    // nur neu zeichnen, wenn sich der Pegel sichtbar aendert
+    void update()
+    {
+        if (! source) return;
+        auto v = source();
+        if (std::abs (v.first - lastL) > 0.004f || std::abs (v.second - lastR) > 0.004f)
+        {
+            lastL = v.first; lastR = v.second;
+            repaint();
+        }
+    }
+    float lastL = -1.0f, lastR = -1.0f;
     void paint (Graphics& g) override
     {
         g.setColour (theme().lane);
@@ -824,7 +837,7 @@ public:
 
     void tick()
     {
-        meter.repaint();
+        meter.update();
         takeLabel.setText (track.hasTake.load() ? "Aufnahme vorhanden" : "", dontSendNotification);
         if (armBtn.getToggleState() != track.arm.load())
             armBtn.setToggleState (track.arm.load(), dontSendNotification);
@@ -1433,8 +1446,12 @@ private:
         lastPos = p; lastStart = view.start; lastPps = view.pps;
 
         for (auto* s2 : strips) s2->tick();
-        masterMeter.repaint();
-        metroView.repaint();
+        masterMeter.update();
+        {
+            const bool act = engine.playing.load();
+            if (act || metroWasActive) metroView.repaint();
+            metroWasActive = act;
+        }
         if (animate)
         {
             ruler.repaint();
@@ -1467,6 +1484,17 @@ private:
                        + String (roundToInt (engine.deviceManager.getCpuUsage() * 100.0)) + " %";
             }
             else info = "Kein Audio-Geraet - Audio-Einstellungen oeffnen";
+
+            auto setupNow = engine.deviceManager.getAudioDeviceSetup();
+            if (setupNow.inputDeviceName.isNotEmpty() && setupNow.outputDeviceName.isNotEmpty()
+                && setupNow.inputDeviceName != setupNow.outputDeviceName)
+                info = "ACHTUNG: Eingang (" + setupNow.inputDeviceName + ") und Ausgang (" + setupNow.outputDeviceName
+                       + ") sind verschiedene Geraete - kostet viel CPU und Latenz. Bitte beides auf das Interface stellen.   " + info;
+
+            // gewuenschtes Interface automatisch wieder nehmen, wenn es (wieder) da ist
+            if (audioDialog == nullptr && ! engine.playing.load() && statusTick % 90 == 0)
+                if (engine.tryReopenPreferred())
+                    status = "Interface wieder verbunden: " + engine.deviceManager.getAudioDeviceSetup().outputDeviceName;
             statusLabel.setText (info + "   |   " + status, dontSendNotification);
         }
     }
@@ -1475,13 +1503,17 @@ private:
     {
         if (src == &engine.knownPlugins) { engine.savePluginList(); return; }
         refreshDevices();
-        // Audio-Einstellungen (Interface, Puffer) sofort sichern
-        if (auto st = engine.deviceManager.createStateXml())
-            if (auto setup = engine.readSetup())
+        // Nur Aenderungen im Audio-Fenster gelten als Wunsch-Interface (nicht ein automatischer Wechsel, z. B. Kabel ab)
+        if (audioDialog != nullptr)
+            if (auto st = engine.deviceManager.createStateXml())
             {
-                if (auto* old = setup->getChildByName ("DEVICESETUP")) setup->removeChildElement (old, true);
-                setup->addChildElement (st.release());
-                setup->writeTo (Engine::getSetupFile());
+                engine.preferredAudio = std::make_unique<XmlElement> (*st);
+                if (auto setup = engine.readSetup())
+                {
+                    if (auto* old = setup->getChildByName ("DEVICESETUP")) setup->removeChildElement (old, true);
+                    setup->addChildElement (st.release());
+                    setup->writeTo (Engine::getSetupFile());
+                }
             }
     }
 
@@ -1843,10 +1875,10 @@ private:
         o.content.setOwned (sel);
         o.dialogTitle = "Audio-Einstellungen (Interface, Samplerate, Puffer)";
         o.componentToCentreAround = this;
-        o.dialogBackgroundColour = Colour (0xff202020);
+        o.dialogBackgroundColour = theme().panel;
         o.useNativeTitleBar = true;
         o.resizable = false;
-        o.launchAsync();
+        audioDialog = o.launchAsync();
     }
 
     void showPluginList()
@@ -1943,6 +1975,8 @@ private:
     IconButton toStartBtn { IconButton::toStart }, backBtn { IconButton::back }, playBtn { IconButton::play },
                stopBtn { IconButton::stop }, recBtn { IconButton::rec }, fwdBtn { IconButton::fwd };
     ComboBox themeBox;
+    Component::SafePointer<DialogWindow> audioDialog;
+    bool metroWasActive = false;
     Component::SafePointer<DialogWindow> themeWindow;
     ToggleButton ecoBtn;
     Label songLabel;
@@ -1973,7 +2007,7 @@ class DTMHosterApp : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "DTM Hoster"; }
-    const String getApplicationVersion() override { return "0.8.0"; }
+    const String getApplicationVersion() override { return "0.9.0"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
