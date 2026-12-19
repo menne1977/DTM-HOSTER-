@@ -67,3 +67,10 @@ mit scharfer Spur (Rec an der Spur, ohne oben Rec) hoerst du sie live.
 - Knopf **Vorlagen**: aktuelle Spuren als Vorlage speichern (Namen, Eingaenge, Plugins mit Einstellungen, Pegel, Pan,
   Metronom - ohne Aufnahmen), Neues Lied aus Vorlage, Vorlage auf das aktuelle Lied anwenden, Vorlage loeschen.
   Vorlagen liegen in `Musik/DTM Hoster/Vorlagen/`.
+
+## Version 0.6
+- Regler zeigen Prozent (Lautstaerke, Master, Klick-Pegel) bzw. L/Mitte/R beim Pan; Doppelklick setzt auf den Ausgangswert
+  (Spur 80 %, Master 90 %, Klick 60 %, Pan Mitte, Tempo 100 BPM).
+- Eigene Farbe je Spur: Klick auf die Spurnummer oder Rechtsklick auf die Welle -> Spurfarbe. Wird im Lied und in Vorlagen gespeichert.
+- Absturzschutz: alle 60 s automatisches Sichern; laufende Aufnahmen werden nach einem Absturz beim naechsten Start repariert und wieder in die Spur geladen.
+- App-Icon "DTM DAW".

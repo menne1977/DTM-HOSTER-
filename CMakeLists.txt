@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(DTMHoster VERSION 0.5.0)
+project(DTMHoster VERSION 0.6.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,6 +24,8 @@ juce_add_gui_app(DTMHoster
     PRODUCT_NAME "DTM Hoster"
     COMPANY_NAME "DTM"
     BUNDLE_ID "de.dtm.hoster"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon.png"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon.png"
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "DTM Hoster nimmt Audio vom Interface auf."
     NEEDS_WEB_BROWSER FALSE)
@@ -40,7 +42,7 @@ target_compile_definitions(DTMHoster PRIVATE
     JUCE_MODAL_LOOPS_PERMITTED=1
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_APPLICATION_NAME_STRING="DTM Hoster"
-    JUCE_APPLICATION_VERSION_STRING="0.5.0")
+    JUCE_APPLICATION_VERSION_STRING="0.6.0")
 
 if(APPLE)
     target_compile_definitions(DTMHoster PRIVATE JUCE_PLUGINHOST_AU=1)

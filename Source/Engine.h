@@ -53,6 +53,7 @@ struct Track
     AudioBuffer<float> takeWork;
     int64 takeStart = 0;
     std::atomic<bool> hasTake { false };
+    uint32 colourArgb = 0;                 // 0 = Standardfarbe
 
     // Hilfsfunktionen (nur UI-Thread)
     void clearTake()
@@ -580,6 +581,7 @@ public:
             if (wasPunch) mergePunch (t, start);
             else          loadTake (t, t.recWetFile, start, false);
         }
+        clearRecoveryMarker();
     }
 
     // Punch-Aufnahme in die vorhandene Aufnahme einfuegen (mit kurzen Ueberblendungen)
@@ -903,6 +905,7 @@ public:
             e->setAttribute ("midi", t.midiOn.load());
             e->setAttribute ("solo", t.solo.load());
             e->setAttribute ("pan", (double) t.pan.load());
+            if (t.colourArgb != 0) e->setAttribute ("colour", String::toHexString ((int) t.colourArgb));
             if (includeTakes && t.hasTake.load())
             {
                 e->setAttribute ("take", pathFor (t.takeFile));
@@ -961,6 +964,7 @@ public:
             t.midiOn = e->getBoolAttribute ("midi");
             t.solo = e->getBoolAttribute ("solo");
             t.pan = (float) e->getDoubleAttribute ("pan", 0.0);
+            t.colourArgb = e->hasAttribute ("colour") ? (uint32) e->getStringAttribute ("colour").getHexValue64() : 0u;
             t.arm = false;
 
             t.clearTake();
@@ -1092,6 +1096,98 @@ public:
         }
         else applyState (*xml, false, {});
         return {};
+    }
+
+    //==============================================================================
+    // Absturz-Schutz fuer laufende Aufnahmen
+    bool recoveryWritten = false;
+    File recoveryFile() const { return sessionDir.getChildFile (".dtm_aufnahme_laeuft.xml"); }
+
+    // vom Timer waehrend der Aufnahme aufgerufen
+    void updateRecoveryMarker()
+    {
+        if (! recording.load() || recoveryWritten) return;
+        XmlElement x ("DTMRecovery");
+        for (int i = 0; i < kMaxTracks; ++i)
+        {
+            auto& t = *tracks[i];
+            if (t.wetWriter == nullptr) continue;
+            const int64 st = t.recStartPos.load();
+            if (st < 0) return;            // noch nicht alle Spuren gestartet
+            auto* e = x.createNewChildElement ("Take");
+            e->setAttribute ("track", i);
+            e->setAttribute ("wet", t.recWetFile.getFullPathName());
+            e->setAttribute ("dry", t.dryFile.getFullPathName());
+            e->setAttribute ("start", (String) st);
+            e->setAttribute ("punch", t.punchRec.load());
+        }
+        x.writeTo (recoveryFile());
+        recoveryWritten = true;
+    }
+
+    void clearRecoveryMarker()
+    {
+        recoveryFile().deleteFile();
+        recoveryWritten = false;
+    }
+
+    // WAV-Kopf nach Absturz reparieren (Groessenangaben aus der Dateilaenge)
+    static bool repairWav (const File& f)
+    {
+        if (! f.existsAsFile()) return false;
+        const int64 len = f.getSize();
+        if (len < 44) return false;
+        int64 dataPos = -1;
+        {
+            FileInputStream in (f);
+            if (! in.openedOk()) return false;
+            char id[5] = {};
+            in.read (id, 4);
+            if (String (id) != "RIFF") return false;
+            in.readInt();
+            in.read (id, 4);
+            if (String (id) != "WAVE") return false;
+            while (! in.isExhausted() && in.getPosition() + 8 <= len)
+            {
+                in.read (id, 4);
+                const uint32 sz = (uint32) in.readInt();
+                if (String (id) == "data") { dataPos = in.getPosition(); break; }
+                in.setPosition (in.getPosition() + sz + (sz & 1));
+            }
+        }
+        if (dataPos < 0) return false;
+        const uint32 dataSize = (uint32) jmin<int64> (0xffffffffLL, len - dataPos);
+        const uint32 riffSize = (uint32) jmin<int64> (0xffffffffLL, len - 8);
+        FileOutputStream out (f);
+        if (! out.openedOk()) return false;
+        out.setPosition (4);
+        out.writeInt ((int) riffSize);
+        out.setPosition (dataPos - 4);
+        out.writeInt ((int) dataSize);
+        out.flush();
+        return true;
+    }
+
+    // beim Start: Aufnahme nach Absturz wiederherstellen
+    String recoverAfterCrash()
+    {
+        auto x = parseXML (recoveryFile());
+        if (x == nullptr) return {};
+        int restored = 0;
+        for (auto* e : x->getChildWithTagNameIterator ("Take"))
+        {
+            const int i = e->getIntAttribute ("track", -1);
+            const File wet (e->getStringAttribute ("wet")), dry (e->getStringAttribute ("dry"));
+            repairWav (wet);
+            repairWav (dry);
+            if (i < 0 || i >= kMaxTracks || ! wet.existsAsFile()) continue;
+            if (e->getBoolAttribute ("punch")) continue;   // Punch-Stueck bleibt als Datei im Ordner
+            tracks[i]->dryFile = dry;
+            loadTake (*tracks[i], wet, e->getStringAttribute ("start").getLargeIntValue());
+            ++restored;
+        }
+        clearRecoveryMarker();
+        return "Nach einem Absturz wiederhergestellt: " + String (restored) + " Aufnahme(n).";
     }
 
     //==============================================================================

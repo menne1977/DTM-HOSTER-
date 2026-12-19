@@ -29,10 +29,44 @@ static Theme makeTheme (int i)
 static Theme& theme() { static Theme t = makeTheme (0); return t; }
 static int& themeIndex() { static int i = 0; return i; }
 
-static Colour trackColour (int i)
+static const uint32 kPalette[] = { 0xffffb02e, 0xffe8542a, 0xff7bc96f, 0xff5d9cff, 0xffb07cff, 0xff3fd0d4,
+                                   0xffff6fae, 0xfff2e05a, 0xff2fb59a, 0xffa8e05a, 0xffd08a5a, 0xffb8bcc6 };
+static const char* kPaletteNames[] = { "Orange", "Rot", "Gruen", "Blau", "Lila", "Tuerkis",
+                                       "Pink", "Gelb", "Petrol", "Hellgruen", "Braun", "Grau" };
+
+static Colour trackColour (const Track& t, int i)
 {
-    if (! theme().trackColours) return theme().wave;
-    return Colour::fromHSV ((float) i * 0.13f + 0.6f, 0.55f, 0.95f, 1.0f);
+    if (t.colourArgb != 0) return Colour (t.colourArgb);
+    return Colour (kPalette[i % 10]);
+}
+
+// Regler mit Prozent-Anzeige; Doppelklick = Ausgangswert
+static void percentSlider (Slider& s, double defaultValue)
+{
+    s.setSliderStyle (Slider::LinearHorizontal);
+    s.setTextBoxStyle (Slider::TextBoxRight, false, 46, 20);
+    s.textFromValueFunction = [] (double v) { return String (roundToInt (v * 100.0)) + " %"; };
+    s.valueFromTextFunction = [] (const String& t) { return t.retainCharacters ("0123456789.,-").replace (",", ".").getDoubleValue() / 100.0; };
+    s.setDoubleClickReturnValue (true, defaultValue);
+    s.setTooltip ("Doppelklick: zurueck auf " + String (roundToInt (defaultValue * 100.0)) + " %");
+}
+
+static void panSliderSetup (Slider& s)
+{
+    s.setSliderStyle (Slider::LinearHorizontal);
+    s.setTextBoxStyle (Slider::TextBoxRight, false, 44, 20);
+    s.textFromValueFunction = [] (double v)
+    {
+        const int p = roundToInt (v * 100.0);
+        return p == 0 ? String ("Mitte") : (p < 0 ? "L " + String (-p) : "R " + String (p));
+    };
+    s.valueFromTextFunction = [] (const String& t)
+    {
+        const double n = t.retainCharacters ("0123456789").getDoubleValue() / 100.0;
+        return t.containsIgnoreCase ("l") && ! t.containsIgnoreCase ("mitte") ? -n : n;
+    };
+    s.setDoubleClickReturnValue (true, 0.0);
+    s.setTooltip ("Panorama in Prozent - Doppelklick: Mitte");
 }
 
 class DTMLookAndFeel : public LookAndFeel_V4
@@ -57,6 +91,10 @@ public:
         setColour (Slider::thumbColourId, t.accent);
         setColour (Slider::trackColourId, t.accent.withAlpha (0.6f));
         setColour (Slider::backgroundColourId, t.lane);
+        setColour (Slider::textBoxTextColourId, t.text);
+        setColour (Slider::textBoxBackgroundColourId, t.lane);
+        setColour (Slider::textBoxOutlineColourId, t.line);
+        setColour (Slider::textBoxHighlightColourId, t.accent.withAlpha (0.4f));
         setColour (ToggleButton::textColourId, t.text);
         setColour (ToggleButton::tickColourId, t.accent);
         setColour (ToggleButton::tickDisabledColourId, t.dim);
@@ -197,7 +235,7 @@ public:
     void paint (Graphics& g) override
     {
         const int w = getWidth(), h = getHeight();
-        const Colour colour = trackColour (idx);
+        const Colour colour = trackColour (track, idx);
         g.setColour (theme().lane);
         g.fillRoundedRectangle (getLocalBounds().toFloat(), theme().radius);
         const double sr = engine.sampleRate > 0 ? engine.sampleRate : 44100.0;
@@ -465,10 +503,8 @@ public:
         soloBtn.onClick = [this] { track.solo = soloBtn.getToggleState(); };
 
         addAndMakeVisible (panSlider);
-        panSlider.setSliderStyle (Slider::LinearHorizontal);
-        panSlider.setTextBoxStyle (Slider::NoTextBox, true, 0, 0);
         panSlider.setRange (-1.0, 1.0, 0.01);
-        panSlider.setDoubleClickReturnValue (true, 0.0);
+        panSliderSetup (panSlider);
         panSlider.onValueChange = [this] { track.pan = (float) panSlider.getValue(); };
 
         addAndMakeVisible (nameLabel);
@@ -505,9 +541,8 @@ public:
         editBtn.onClick = [this] { toggleEditor(); };
 
         addAndMakeVisible (gainSlider);
-        gainSlider.setSliderStyle (Slider::LinearHorizontal);
-        gainSlider.setTextBoxStyle (Slider::NoTextBox, true, 0, 0);
-        gainSlider.setRange (0.0, 1.25, 0.001);
+        gainSlider.setRange (0.0, 1.25, 0.01);
+        percentSlider (gainSlider, 0.8);
         gainSlider.onValueChange = [this] { track.gain = (float) gainSlider.getValue(); };
 
         addAndMakeVisible (muteBtn);
@@ -594,15 +629,49 @@ public:
         g.fillRoundedRectangle (rr, theme().radius + 2.0f);
         g.setColour (theme().line);
         g.drawRoundedRectangle (rr, theme().radius + 2.0f, 1.0f);
-        g.setColour (trackColour (idx));
-        g.fillRoundedRectangle (rr.getX() + 3.0f, rr.getY() + 8.0f, 3.0f, rr.getHeight() - 16.0f, 1.5f);
-        g.setColour (theme().dim);
-        g.setFont (16.0f);
-        g.drawText (String (idx + 1), 4, 2, 26, 30, Justification::centred);
+        const Colour tc = trackColour (track, idx);
+        g.setColour (tc);
+        g.fillRoundedRectangle (rr.getX() + 3.0f, rr.getY() + 36.0f, 4.0f, rr.getHeight() - 44.0f, 2.0f);
+        g.fillEllipse (6.0f, 6.0f, 22.0f, 22.0f);
+        g.setColour (tc.getPerceivedBrightness() > 0.55f ? Colour (0xff111111) : Colours::white);
+        g.setFont (FontOptions (13.0f, Font::bold));
+        g.drawText (String (idx + 1), 6, 6, 22, 22, Justification::centred);
     }
 
     void repaintLane() { lane.repaint(); }
     void closeEditorNow() { win.reset(); }
+
+    void mouseDown (const MouseEvent& e) override
+    {
+        if (e.x < kLaneX - 4) showColourMenu();
+    }
+
+    PopupMenu makeColourMenu()
+    {
+        PopupMenu c;
+        for (int k = 0; k < (int) numElementsInArray (kPalette); ++k)
+            c.addColouredItem (1000 + k, kPaletteNames[k], Colour (kPalette[k]), true, track.colourArgb == kPalette[k]);
+        c.addSeparator();
+        c.addItem (1999, "Standardfarbe", true, track.colourArgb == 0);
+        return c;
+    }
+
+    void applyColourChoice (int r)
+    {
+        if (r == 1999) track.colourArgb = 0;
+        else if (r >= 1000 && r < 1000 + (int) numElementsInArray (kPalette)) track.colourArgb = kPalette[r - 1000];
+        else return;
+        repaint();
+        lane.repaint();
+    }
+
+    void showColourMenu()
+    {
+        makeColourMenu().showMenuAsync (PopupMenu::Options(), [safe = SafePointer<TrackStrip> (this)] (int r)
+        {
+            if (safe != nullptr) safe->applyColourChoice (r);
+        });
+    }
 
     void applyTheme()
     {
@@ -623,12 +692,15 @@ public:
         m.addItem (2, "Aufnahme loeschen (Dateien in den Papierkorb)", has && ! rec);
         m.addSeparator();
         m.addItem (3, "Aufnahme im Finder/Explorer zeigen", has);
+        m.addSeparator();
+        m.addSubMenu ("Spurfarbe", makeColourMenu());
         if (rec) m.addItem (0, "(waehrend der Aufnahme gesperrt)", false);
 
         m.showMenuAsync (PopupMenu::Options(), [safe = SafePointer<TrackStrip> (this)] (int r)
         {
             if (safe == nullptr || r == 0) return;
             auto& self = *safe;
+            if (r >= 1000) { self.applyColourChoice (r); return; }
             if (r == 3) { self.track.takeFile.revealToUser(); return; }
             if (r == 1) { self.engine.deleteTake (self.idx, false); self.lane.repaint(); self.engine.saveSetup(); return; }
             if (r == 2)
@@ -654,16 +726,16 @@ public:
         r.removeFromLeft (kLaneX - 6);
         nameLabel.setBounds (r.removeFromLeft (120)); r.removeFromLeft (6);
         instrBtn.setBounds (r.removeFromLeft (92)); r.removeFromLeft (2);
-        inputBox.setBounds (r.removeFromLeft (190)); r.removeFromLeft (6);
+        inputBox.setBounds (r.removeFromLeft (165)); r.removeFromLeft (6);
         midiBtn.setBounds (r.removeFromLeft (56)); r.removeFromLeft (4);
-        pluginBtn.setBounds (r.removeFromLeft (190)); r.removeFromLeft (4);
+        pluginBtn.setBounds (r.removeFromLeft (165)); r.removeFromLeft (4);
         editBtn.setBounds (r.removeFromLeft (58)); r.removeFromLeft (10);
-        gainSlider.setBounds (r.removeFromLeft (110)); r.removeFromLeft (4);
-        panSlider.setBounds (r.removeFromLeft (64)); r.removeFromLeft (6);
+        gainSlider.setBounds (r.removeFromLeft (150)); r.removeFromLeft (4);
+        panSlider.setBounds (r.removeFromLeft (110)); r.removeFromLeft (6);
         muteBtn.setBounds (r.removeFromLeft (30)); r.removeFromLeft (3);
         soloBtn.setBounds (r.removeFromLeft (30)); r.removeFromLeft (3);
         armBtn.setBounds (r.removeFromLeft (46)); r.removeFromLeft (8);
-        meter.setBounds (r.removeFromLeft (90).reduced (0, 3)); r.removeFromLeft (6);
+        meter.setBounds (r.removeFromLeft (70).reduced (0, 3)); r.removeFromLeft (6);
         takeLabel.setBounds (r);
 
         all.removeFromTop (4);
@@ -741,6 +813,7 @@ public:
         const XmlElement* audioState = setup != nullptr ? setup->getChildByName ("DEVICESETUP") : nullptr;
         engine.start (const_cast<XmlElement*> (audioState));
         if (setup != nullptr) engine.applySetup (*setup);
+        recoveryMessage = engine.recoverAfterCrash();
 
         for (int i = 0; i < kMaxTracks; ++i)
         {
@@ -820,9 +893,8 @@ public:
         zoomLabel.setText ("Zoom:", dontSendNotification);
 
         addAndMakeVisible (masterSlider);
-        masterSlider.setSliderStyle (Slider::LinearHorizontal);
-        masterSlider.setTextBoxStyle (Slider::NoTextBox, true, 0, 0);
-        masterSlider.setRange (0.0, 1.25, 0.001);
+        masterSlider.setRange (0.0, 1.25, 0.01);
+        percentSlider (masterSlider, 0.9);
         masterSlider.setValue (engine.masterGain.load(), dontSendNotification);
         masterSlider.onValueChange = [this] { engine.masterGain = (float) masterSlider.getValue(); };
         addAndMakeVisible (masterLabel);
@@ -850,6 +922,8 @@ public:
         bpmSlider.setRange (30.0, 300.0, 1.0);
         bpmSlider.setTextValueSuffix (" BPM");
         bpmSlider.setTextBoxIsEditable (true);
+        bpmSlider.setDoubleClickReturnValue (true, 100.0);
+        bpmSlider.setTooltip ("Ziehen oder Zahl eintippen - Doppelklick: 100 BPM");
         bpmSlider.onValueChange = [this] { engine.bpm = (float) bpmSlider.getValue(); };
 
         setupBtn (tapBtn, "Tap", [this] { tapTempo(); });
@@ -877,9 +951,8 @@ public:
             engine.clickOutCh = id <= 1 ? -1 : (id - 2) * 2;
         };
         addAndMakeVisible (clickVolSlider);
-        clickVolSlider.setSliderStyle (Slider::LinearHorizontal);
-        clickVolSlider.setTextBoxStyle (Slider::NoTextBox, true, 0, 0);
         clickVolSlider.setRange (0.0, 1.0, 0.01);
+        percentSlider (clickVolSlider, 0.6);
         clickVolSlider.onValueChange = [this] { engine.metVol = (float) clickVolSlider.getValue(); };
         addAndMakeVisible (clickVolLabel);
         clickVolLabel.setText ("Klick-Pegel", dontSendNotification);
@@ -901,6 +974,14 @@ public:
         applyTheme();
         startTimerHz (engine.uiEco ? 15 : 30);
         status = "Bereit.";
+        lastAutoSave = Time::getMillisecondCounter();
+        if (recoveryMessage.isNotEmpty())
+        {
+            status = recoveryMessage;
+            engine.saveSetup();
+            AlertWindow::showMessageBoxAsync (MessageBoxIconType::InfoIcon, "Wiederhergestellt",
+                recoveryMessage + "\nDie Aufnahme bis zum Absturz ist wieder in der Spur.");
+        }
     }
 
     ~MainComponent() override
@@ -949,7 +1030,7 @@ public:
         fwdBtn.setBounds (t1.removeFromLeft (44)); t1.removeFromLeft (10);
         timeLabel.setBounds (t1.removeFromLeft (140)); t1.removeFromLeft (10);
         masterLabel.setBounds (t1.removeFromLeft (50));
-        masterSlider.setBounds (t1.removeFromLeft (110).reduced (0, 10));
+        masterSlider.setBounds (t1.removeFromLeft (160).reduced (0, 10));
         t1.removeFromLeft (4);
         masterMeter.setBounds (t1.removeFromLeft (90).reduced (0, 10)); t1.removeFromLeft (10);
         metroView.setBounds (t1.removeFromLeft (jmin (300, t1.getWidth())));
@@ -984,7 +1065,7 @@ public:
         countBox.setBounds (t3.removeFromLeft (150)); t3.removeFromLeft (4);
         styleBox.setBounds (t3.removeFromLeft (140)); t3.removeFromLeft (8);
         clickVolLabel.setBounds (t3.removeFromLeft (74));
-        clickVolSlider.setBounds (t3.removeFromLeft (80)); t3.removeFromLeft (8);
+        clickVolSlider.setBounds (t3.removeFromLeft (130)); t3.removeFromLeft (8);
         clickOutBox.setBounds (t3.removeFromLeft (160));
 
         r.removeFromTop (6);
@@ -1085,6 +1166,14 @@ private:
             const String sn = engine.songName.isNotEmpty() ? "Lied: " + engine.songName : String ("Lied: (ohne Namen - Lied > Speichern unter)");
             if (songLabel.getText() != sn) songLabel.setText (sn, dontSendNotification);
         }
+        // Absturzschutz: Aufnahme-Merker schreiben, sonst alle 60 s automatisch sichern
+        engine.updateRecoveryMarker();
+        if (! engine.recording.load() && Time::getMillisecondCounter() - lastAutoSave > 60000u)
+        {
+            lastAutoSave = Time::getMillisecondCounter();
+            engine.saveSetup();
+        }
+
         if (++statusTick % 15 == 0)
         {
             String info;
@@ -1500,6 +1589,8 @@ private:
     ComboBox themeBox;
     ToggleButton ecoBtn;
     Label songLabel;
+    String recoveryMessage;
+    uint32 lastAutoSave = 0;
     TextButton audioBtn, midiBtn, pluginsBtn, lessBtn, moreBtn, zoomOutBtn, zoomInBtn, newSessionBtn, exportBtn, saveBtn;
     TextButton metOnBtn, tapBtn, punchBtn, setInBtn, setOutBtn;
     ComboBox preRollBox;
@@ -1523,7 +1614,7 @@ class DTMHosterApp : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "DTM Hoster"; }
-    const String getApplicationVersion() override { return "0.5.0"; }
+    const String getApplicationVersion() override { return "0.6.0"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
