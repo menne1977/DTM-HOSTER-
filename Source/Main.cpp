@@ -389,7 +389,13 @@ public:
 
 
 //==============================================================================
-struct View { double start = 0.0; double pps = 40.0; };   // Startzeit (s) und Pixel pro Sekunde
+struct View
+{
+    double start = 0.0;     // Startzeit links (s)
+    double pps = 40.0;      // Pixel pro Sekunde
+    // Mausrad: x in Pixeln relativ zum Spurbeginn; true = verarbeitet
+    std::function<bool (float, const MouseEvent&, const MouseWheelDetails&)> onWheel;
+};
 static constexpr int kLaneX = 34;
 
 class WaveLane : public Component
@@ -502,6 +508,11 @@ public:
         seek (e);
     }
     void mouseDrag (const MouseEvent& e) override { if (! e.mods.isPopupMenu()) seek (e); }
+    void mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w) override
+    {
+        if (! (view.onWheel && view.onWheel (e.position.x, e, w)))
+            Component::mouseWheelMove (e, w);
+    }
 
 private:
     void seek (const MouseEvent& e)
@@ -580,6 +591,10 @@ public:
 
     void mouseDown (const MouseEvent& e) override { seek (e); }
     void mouseDrag (const MouseEvent& e) override { seek (e); }
+    void mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w) override
+    {
+        if (view.onWheel) view.onWheel (e.position.x - kLaneX, e, w);
+    }
 
 private:
     void seek (const MouseEvent& e)
@@ -1000,7 +1015,7 @@ private:
 };
 
 //==============================================================================
-class MainComponent : public Component, private Timer, private ChangeListener
+class MainComponent : public Component, private Timer, private ChangeListener, private ScrollBar::Listener
 {
 public:
     MainComponent()
@@ -1071,8 +1086,23 @@ public:
         setupBtn (pluginsBtn, "Plugins", [this] { showPluginList(); });
         setupBtn (lessBtn, "-", [this] { setActive (engine.activeTracks.load() - 1); });
         setupBtn (moreBtn, "+", [this] { setActive (engine.activeTracks.load() + 1); });
-        setupBtn (zoomOutBtn, "-", [this] { zoom (0.67); });
-        setupBtn (zoomInBtn, "+", [this] { zoom (1.5); });
+        setupBtn (zoomOutBtn, "Zoom -", [this] { zoom (0.67); });
+        setupBtn (zoomInBtn, "Zoom +", [this] { zoom (1.5); });
+        setupBtn (pageLeftBtn, "<", [this] { scrollBy (-0.5); });
+        setupBtn (pageRightBtn, ">", [this] { scrollBy (0.5); });
+        setupBtn (zoomAllBtn, "Alles zeigen", [this] { zoomAll(); });
+        setupBtn (followBtn, "Folgen", [] {});
+        followBtn.setClickingTogglesState (true);
+        followBtn.setToggleState (true, dontSendNotification);
+        followBtn.setTooltip ("An: die Ansicht laeuft beim Abspielen und Aufnehmen mit");
+        pageLeftBtn.setTooltip ("Ansicht nach links (Pfeiltaste links)");
+        pageRightBtn.setTooltip ("Ansicht nach rechts (Pfeiltaste rechts)");
+        zoomInBtn.setTooltip ("Hineinzoomen (Cmd/Strg + Mausrad)");
+        zoomOutBtn.setTooltip ("Herauszoomen (Cmd/Strg + Mausrad)");
+        addAndMakeVisible (hScroll);
+        hScroll.setAutoHide (false);
+        hScroll.addListener (this);
+        view.onWheel = [this] (float x, const MouseEvent& e, const MouseWheelDetails& w) { return handleWheel (x, e, w); };
         setupBtn (punchBtn, "Punch an/aus", [this] { engine.punchOn = punchBtn.getToggleState(); });
         punchBtn.setClickingTogglesState (true);
         punchBtn.setColour (TextButton::buttonOnColourId, Colours::red);
@@ -1096,8 +1126,7 @@ public:
         addAndMakeVisible (outLabel);
         outLabel.setText ("Ausgang:", dontSendNotification);
         addAndMakeVisible (tracksLabel);
-        addAndMakeVisible (zoomLabel);
-        zoomLabel.setText ("Zoom:", dontSendNotification);
+
 
         addAndMakeVisible (masterSlider);
         masterSlider.setRange (0.0, 1.25, 0.01);
@@ -1194,6 +1223,7 @@ public:
     ~MainComponent() override
     {
         stopTimer();
+        hScroll.removeListener (this);
         engine.deviceManager.removeChangeListener (this);
         engine.knownPlugins.removeChangeListener (this);
         engine.stop();
@@ -1282,9 +1312,7 @@ public:
         tracksLabel.setBounds (t2.removeFromLeft (78));
         lessBtn.setBounds (t2.removeFromLeft (28)); t2.removeFromLeft (2);
         moreBtn.setBounds (t2.removeFromLeft (28)); t2.removeFromLeft (10);
-        zoomLabel.setBounds (t2.removeFromLeft (46));
-        zoomOutBtn.setBounds (t2.removeFromLeft (28)); t2.removeFromLeft (2);
-        zoomInBtn.setBounds (t2.removeFromLeft (28)); t2.removeFromLeft (10);
+
         newSessionBtn.setBounds (t2.removeFromLeft (70)); t2.removeFromLeft (4);
         exportBtn.setBounds (t2.removeFromLeft (124)); t2.removeFromLeft (4);
         saveBtn.setBounds (t2.removeFromLeft (90)); t2.removeFromLeft (10);
@@ -1317,6 +1345,15 @@ public:
         r.removeFromTop (6);
         statusLabel.setBounds (r.removeFromBottom (24));
         ruler.setBounds (r.removeFromTop (24));
+        auto nav = r.removeFromBottom (28);
+        r.removeFromBottom (4);
+        pageLeftBtn.setBounds (nav.removeFromLeft (36)); nav.removeFromLeft (2);
+        pageRightBtn.setBounds (nav.removeFromLeft (36)); nav.removeFromLeft (8);
+        zoomOutBtn.setBounds (nav.removeFromLeft (70)); nav.removeFromLeft (2);
+        zoomInBtn.setBounds (nav.removeFromLeft (70)); nav.removeFromLeft (2);
+        zoomAllBtn.setBounds (nav.removeFromLeft (100)); nav.removeFromLeft (8);
+        followBtn.setBounds (nav.removeFromLeft (76)); nav.removeFromLeft (10);
+        hScroll.setBounds (nav.reduced (0, 4));
         viewport.setBounds (r);
         layoutStrips();
     }
@@ -1328,6 +1365,9 @@ public:
             if (engine.playing.load()) { engine.stop(); afterStop(); } else engine.play();
             return true;
         }
+        if (k == KeyPress::leftKey)  { scrollBy (-0.25); return true; }
+        if (k == KeyPress::rightKey) { scrollBy (0.25); return true; }
+        if (k == KeyPress::homeKey)  { engine.toStart(); view.start = 0.0; return true; }
         if (k.getTextCharacter() == 'i' || k.getTextCharacter() == 'I') { setPunchIn(); return true; }
         if (k.getTextCharacter() == 'o' || k.getTextCharacter() == 'O') { setPunchOut(); return true; }
         return false;
@@ -1383,9 +1423,11 @@ private:
         if (playBtn.lit != pl) { playBtn.lit = pl; playBtn.repaint(); }
 
         // Ansicht folgt der Abspielposition
-        const double visible = jmax (1.0, (double) (getWidth() - kLaneX - 24)) / view.pps;
-        if (engine.playing.load() && (sec > view.start + visible * 0.97 || (sec >= 0 && sec < view.start)))
+        const double visible = visibleSeconds();
+        if (followBtn.getToggleState() && engine.playing.load()
+            && (sec > view.start + visible * 0.97 || (sec >= 0 && sec < view.start)))
             view.start = jmax (0.0, sec - visible * 0.05);
+        updateScrollBar();
 
         const bool animate = engine.playing.load() || p != lastPos || view.start != lastStart || view.pps != lastPps;
         lastPos = p; lastStart = view.start; lastPps = view.pps;
@@ -1497,13 +1539,80 @@ private:
         engine.position = jmax<int64> (0, samples);
     }
 
-    void zoom (double factor)
+    double laneWidthPx() const { return jmax (50.0, (double) ruler.getWidth() - kLaneX - 8.0); }
+    double visibleSeconds() const { return laneWidthPx() / view.pps; }
+
+    // Laenge aller Aufnahmen (s)
+    double contentSeconds() const
     {
         const double sr = engine.sampleRate > 0 ? engine.sampleRate : 44100.0;
-        const double centre = (double) engine.position.load() / sr;
-        const double before = (centre - view.start) * view.pps;
+        const double binSec = (double) (1 << kPeakShift) / sr;
+        double len = jmax (0.0, (double) engine.position.load() / sr);
+        for (int i = 0; i < engine.activeTracks.load(); ++i)
+            len = jmax (len, engine.tracks[i]->peakEnd.load() * binSec);
+        if (engine.punchOn.load()) len = jmax (len, (double) engine.punchOut.load() / sr);
+        return len;
+    }
+
+    void updateScrollBar()
+    {
+        const double vis = visibleSeconds();
+        const double total = jmax (contentSeconds() + vis * 0.5, view.start + vis, 30.0);
+        hScroll.setRangeLimits (0.0, total, dontSendNotification);
+        hScroll.setCurrentRange (view.start, vis, dontSendNotification);
+        hScroll.setSingleStepSize (vis * 0.1);
+    }
+
+    void scrollBarMoved (ScrollBar*, double newStart) override
+    {
+        view.start = jmax (0.0, newStart);
+    }
+
+    void scrollBy (double pages)
+    {
+        view.start = jmax (0.0, view.start + pages * visibleSeconds());
+    }
+
+    void zoomAt (double anchorSec, double factor)
+    {
+        const double before = (anchorSec - view.start) * view.pps;
         view.pps = jlimit (2.0, 400.0, view.pps * factor);
-        view.start = jmax (0.0, centre - before / view.pps);
+        view.start = jmax (0.0, anchorSec - before / view.pps);
+    }
+
+    void zoom (double factor)
+    {
+        // Anker: Abspiel-Linie, wenn sichtbar, sonst Mitte der Ansicht
+        const double sr = engine.sampleRate > 0 ? engine.sampleRate : 44100.0;
+        const double ph = (double) engine.position.load() / sr;
+        const double vis = visibleSeconds();
+        const double anchor = (ph >= view.start && ph <= view.start + vis) ? ph : view.start + vis * 0.5;
+        zoomAt (anchor, factor);
+    }
+
+    void zoomAll()
+    {
+        const double len = jmax (10.0, contentSeconds() * 1.05);
+        view.pps = jlimit (2.0, 400.0, laneWidthPx() / len);
+        view.start = 0.0;
+    }
+
+    bool handleWheel (float x, const MouseEvent& e, const MouseWheelDetails& w)
+    {
+        // Cmd/Strg + Mausrad = Zoom an der Mausposition
+        if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+        {
+            const float d = w.deltaY != 0.0f ? w.deltaY : w.deltaX;
+            if (d == 0.0f) return true;
+            zoomAt (view.start + jmax (0.0f, x) / view.pps, d > 0 ? 1.25 : 0.8);
+            return true;
+        }
+        // seitlich wischen oder Umschalt + Mausrad = nach links / rechts
+        float dx = w.deltaX;
+        if (e.mods.isShiftDown() && dx == 0.0f) dx = w.deltaY;
+        if (dx == 0.0f) return false;   // normales Mausrad: Spuren hoch/runter
+        view.start = jmax (0.0, view.start - dx * visibleSeconds() * 0.5);
+        return true;
     }
 
     void setActive (int n)
@@ -1840,12 +1949,14 @@ private:
     String recoveryMessage;
     uint32 lastAutoSave = 0;
     TextButton audioBtn, midiBtn, pluginsBtn, lessBtn, moreBtn, zoomOutBtn, zoomInBtn, newSessionBtn, exportBtn, saveBtn;
+    TextButton pageLeftBtn, pageRightBtn, zoomAllBtn, followBtn;
+    ScrollBar hScroll { false };
     TextButton metOnBtn, tapBtn, punchBtn, setInBtn, setOutBtn;
     ComboBox preRollBox;
     Label punchLabel;
     ComboBox outBox, barBox, subBox, soundBox, countBox, styleBox, clickOutBox;
     Slider bpmSlider, clickVolSlider;
-    Label outLabel, tracksLabel, zoomLabel, masterLabel, timeLabel, statusLabel, clickVolLabel;
+    Label outLabel, tracksLabel, masterLabel, timeLabel, statusLabel, clickVolLabel;
     Slider masterSlider;
     LevelMeter masterMeter;
     Array<double> taps;
@@ -1862,7 +1973,7 @@ class DTMHosterApp : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "DTM Hoster"; }
-    const String getApplicationVersion() override { return "0.7.0"; }
+    const String getApplicationVersion() override { return "0.8.0"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

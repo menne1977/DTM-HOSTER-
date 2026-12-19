@@ -81,3 +81,8 @@ mit scharfer Spur (Rec an der Spur, ohne oben Rec) hoerst du sie live.
 - MIDI ohne Speicher-Anforderung im Audio-Thread (weniger Knackser).
 - Wellen werden als Bild zwischengespeichert: deutlich weniger CPU fuer die Anzeige.
 - 7 Designs (Studio-Mischpult, Modern flach, Pro-DAW, Nachtblau, Hell, Metal Rot, Retro LCD) und "Eigenes Design bearbeiten..." mit Farbwaehler fuer alle Farben, Ecken-Rundung und Verlauf.
+
+## Version 0.8: Navigation in der Zeitleiste
+- Unter den Spuren: Pfeile < > (Ansicht nach links/rechts), Zoom -, Zoom +, "Alles zeigen", "Folgen" (Ansicht laeuft beim Abspielen mit) und eine Bildlaufleiste.
+- Mausrad: Cmd (Mac) / Strg (Windows) + Mausrad = Zoom an der Mausposition; Umschalt + Mausrad oder seitlich wischen (Trackpad) = links/rechts; normales Mausrad = Spuren hoch/runter.
+- Tasten: Pfeil links/rechts = Ansicht verschieben, Pos1 = zum Anfang.
