@@ -1,0 +1,53 @@
+# DTM Hoster
+
+Schlanker VST3/AU-Host mit Aufnahme fuer Band-Sessions (Schlagzeug, Gitarre, Bass ...).
+Bis zu 10 Spuren, Plugins laden (NAM Player, Superior Drummer), Eingang pro Spur waehlen,
+aufnehmen, abspielen, als WAV und MP3 exportieren (je Spur mono + stereo, plus Mixdown).
+
+## Bauen
+GitHub -> Actions -> "Build DTM Hoster" -> Run workflow. Danach unter "Artifacts":
+- DTM-Hoster-Mac (Universal, Intel + Apple Silicon)
+- DTM-Hoster-Windows
+
+## Mac starten
+Zip entpacken, App nach Programme ziehen. Beim ersten Mal Rechtsklick -> Oeffnen,
+oder im Terminal: `xattr -cr "/Applications/DTM Hoster.app"`.
+MP3-Export: einmal `brew install lame` im Terminal.
+
+## Windows
+ASIO (auch fuer ASIO4ALL noetig): Das ASIO-SDK von Steinberg (steinberg.net/developers) entpacken, den Ordner in `asiosdk` umbenennen und ins Repo legen (Datei `asiosdk/common/asio.h`
+muss existieren), dann baut der Workflow mit ASIO. Das Repo dafuer privat lassen.
+Ohne SDK gehen WASAPI-Treiber. MP3: `lame.exe` liegt dem Zip bei oder neben die .exe legen.
+
+## Bedienung
+1. "Audio-Einstellungen": Interface, Samplerate, Puffer (klein = wenig Latenz, z. B. 64 oder 128).
+2. "Plugins suchen": Optionen unten links -> VST3/AU suchen.
+3. Pro Spur: Plugin waehlen, Eingang waehlen (mono oder stereo), MIDI an fuer Instrumente.
+4. Rec-Taste an der Spur = scharf. Oben "Rec" startet die Aufnahme, "Stop" beendet sie.
+   Leertaste = Play/Stop. Spuren ohne Rec spielen ihre letzte Aufnahme ab (Overdub).
+5. Aufnahmen liegen in Musik/DTM Hoster/Session_.../ als `_nass.wav` (mit Plugin) und
+   `_trocken.wav` (Eingangssignal pur, zum spaeteren Neu-Aufnehmen mit anderem Sound).
+6. "Export WAV/MP3": je Spur Mono + Stereo, dazu Mixdown.
+
+Spuren ohne Wiedergabe-Take laufen live ueber das Plugin (zum Spielen ohne Aufnahme).
+Tracks mit Aufnahme rechnen waehrend der Wiedergabe das Plugin nicht mit (spart CPU).
+
+## Neu in Version 0.2
+- Wellenform + Zeitleiste (Lineal oben): waehrend der Aufnahme waechst die Welle live mit. Klick in die Welle oder ins Lineal setzt die Position. Zoom mit - und + (oben), Strg/Cmd + Mausrad geht noch nicht.
+- Metronom: an/aus, BPM (Tap-Taste), Takt 2/4 bis 7/4, Unterteilung (Viertel, Achtel, Sechzehntel), 5 Klicksounds (Klick, Holzblock, Cowbell, Hi-Hat, Piep), Vorzaehler (0, 1, 2 Takte), eigener Klick-Ausgang (z. B. nur Kopfhoerer), Klick-Pegel. Der Klick wird nie mit aufgenommen.
+- Visuelle Anzeige: Punkte, Balken, Pendel oder Blitz.
+- Pro Spur: Lautstaerke, Pan (Doppelklick = Mitte), Mute, Solo.
+
+## Neu in Version 0.3: Punch In / Out
+1. Position setzen (Klick ins Lineal oder in die Welle), Taste **I** = Punch-In, Position weiter, Taste **O** = Punch-Out.
+   (Oder die Knoepfe "In = Position" und "Out = Position".)
+2. "Punch an/aus" einschalten, die Spur scharf schalten (Rec an der Spur), oben "Rec" druecken.
+3. Die App springt um die Pre-Roll-Zeit vor den Punch-In und spielt die alte Aufnahme. Zwischen In und Out hoerst und
+   nimmst du live auf, danach hoerst du wieder die alte Aufnahme. 2 Sekunden nach Out stoppt die App selbst und fuegt
+   die neue Aufnahme mit kurzen Ueberblendungen in die alte ein (neue Datei `..._zusammen_nass.wav`, die alte bleibt erhalten).
+4. Der Punch-Bereich ist rot im Lineal und in den Spuren markiert.
+
+## Live spielen ohne Aufnahme
+Alles, was scharf geschaltet ist oder keine Aufnahme hat, laeuft live ueber die Plugins zum Ausgang. Bei gestopptem Transport
+hoerst du alle Spuren live. Spuren mit Aufnahme, die nicht scharf sind, spielen waehrend Play ihre Aufnahme ab;
+mit scharfer Spur (Rec an der Spur, ohne oben Rec) hoerst du sie live.
