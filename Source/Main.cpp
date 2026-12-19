@@ -1267,7 +1267,8 @@ private:
         aw->getComboBoxComponent ("fmt")->setSelectedItemIndex (0);
         aw->addButton ("Export starten", 1, KeyPress (KeyPress::returnKey));
         aw->addButton ("Abbrechen", 0, KeyPress (KeyPress::escapeKey));
-        aw->enterModalState (true, ModalCallbackFunction::create ([this, aw, items] (int r)
+        auto* self = this;
+        aw->enterModalState (true, ModalCallbackFunction::create ([self, aw, items] (int r)
         {
             if (r != 1) return;
             const int f = aw->getComboBoxComponent ("fmt")->getSelectedItemIndex();
@@ -1284,9 +1285,9 @@ private:
                     return;
                 }
             }
-            auto dir = engine.sessionDir.getChildFile ("Export_" + Time::getCurrentTime().formatted ("%H-%M-%S"));
+            auto dir = self->engine.sessionDir.getChildFile ("Export_" + Time::getCurrentTime().formatted ("%H-%M-%S"));
             auto* job = new ExportJob (items, dir, wav, mp3, lame);
-            job->onDone = [safe = SafePointer<MainComponent> (this)] (ExportJob& j)
+            job->onDone = [safe = SafePointer<MainComponent> (self)] (ExportJob& j)
             {
                 if (safe == nullptr) return;
                 if (j.error.isNotEmpty()) safe->status = "Export: " + j.error;
