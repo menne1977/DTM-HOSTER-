@@ -43,6 +43,16 @@ public:
 
     String error;
     StringArray written;
+    File outputDir() const { return outDir; }
+    std::function<void (ExportJob&)> onDone;
+
+    // laeuft ohne Modal-Schleife; das Objekt loescht sich danach selbst
+    void threadComplete (bool cancelled) override
+    {
+        if (cancelled && error.isEmpty()) error = "Abgebrochen.";
+        if (onDone) onDone (*this);
+        delete this;
+    }
 
     void run() override
     {

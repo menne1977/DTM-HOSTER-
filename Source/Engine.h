@@ -46,7 +46,7 @@ struct Track
     std::unique_ptr<AudioFormatWriter::ThreadedWriter> wetWriter, dryWriter;
     std::atomic<int64> recStartPos { -1 };
 
-    std::unique_ptr<AudioFormatReaderSource> takeReader;
+    // BufferingAudioSource besitzt den Datei-Leser selbst (sichere Freigabe-Reihenfolge)
     std::unique_ptr<BufferingAudioSource> takeSource;
     File takeFile, dryFile, recWetFile;
     std::atomic<bool> punchRec { false };
@@ -58,18 +58,15 @@ struct Track
     void clearTake()
     {
         std::unique_ptr<BufferingAudioSource> s;
-        std::unique_ptr<AudioFormatReaderSource> r;
         {
             const SpinLock::ScopedLockType sl (lock);
             hasTake = false;
             s = std::move (takeSource);
-            r = std::move (takeReader);
         }
+        s.reset();
         const int e = jmin (peakEnd.load(), (int) peaks.size());
         std::fill (peaks.begin(), peaks.begin() + e, 0.0f);
         peakStart = 0; peakEnd = 0;
-        s.reset();
-        r.reset();
     }
 };
 
@@ -140,6 +137,10 @@ public:
     std::atomic<int>   countInBars { 0 };
     std::atomic<int>   clickOutCh { -1 };     // -1 = gleicher Ausgang wie Master
     std::atomic<float> metVol { 0.6f };
+
+    // Oberflaeche (wird mit dem Setup gespeichert)
+    int uiTheme = 0;
+    bool uiEco = false;
 
     File sessionDir;
     double sampleRate = 44100.0;
@@ -259,7 +260,7 @@ public:
 
                 if (t.dryWriter != nullptr && haveIn && isRec && recCnt > 0)
                 {
-                    const float* ch[2] = { in[ic] + recA, (st && ic + 1 < numIn && in[ic + 1] != nullptr) ? in[ic + 1] + recA : nullptr };
+                    const float* ch[2] = { in[ic] + recA, (st && ic + 1 < numIn && in[ic + 1] != nullptr) ? in[ic + 1] + recA : in[ic] + recA };
                     t.dryWriter->write (ch, recCnt);
                 }
 
@@ -584,14 +585,14 @@ public:
     void mergePunch (Track& t, int64 nStart)
     {
         WavAudioFormat wav;
-        std::unique_ptr<AudioFormatReader> rn (wav.createReaderFor (t.recWetFile.createInputStream().release(), true));
+        auto rn = openWav (t.recWetFile);
         if (rn == nullptr || rn->lengthInSamples <= 0) { rn.reset(); t.recWetFile.deleteFile(); t.dryFile.deleteFile(); return; }
         const int64 nLen = rn->lengthInSamples;
 
         const bool hadTake = t.hasTake.load() && t.takeFile.existsAsFile();
         if (! hadTake) { rn.reset(); loadTake (t, t.recWetFile, nStart, true); return; }
 
-        std::unique_ptr<AudioFormatReader> ro (wav.createReaderFor (t.takeFile.createInputStream().release(), true));
+        auto ro = openWav (t.takeFile);
         if (ro == nullptr) { rn.reset(); loadTake (t, t.recWetFile, nStart, true); return; }
 
         const int64 oStart = t.takeStart, oLen = ro->lengthInSamples;
@@ -643,16 +644,14 @@ public:
         {
             // Wellenform bleibt (wurde live gefuellt); nur alte Wiedergabe-Quelle ersetzen
             std::unique_ptr<BufferingAudioSource> s0;
-            std::unique_ptr<AudioFormatReaderSource> r0;
             {
                 const SpinLock::ScopedLockType sl (t.lock);
                 t.hasTake = false;
                 s0 = std::move (t.takeSource);
-                r0 = std::move (t.takeReader);
             }
+            s0.reset();
         }
-        WavAudioFormat wav;
-        std::unique_ptr<AudioFormatReader> reader (wav.createReaderFor (f.createInputStream().release(), true));
+        auto reader = openWav (f);
         if (reader == nullptr) return;
 
         if (computePeaks)
@@ -676,16 +675,41 @@ public:
             }
         }
 
-        auto rs = std::make_unique<AudioFormatReaderSource> (reader.release(), true);
-        auto bs = std::make_unique<BufferingAudioSource> (rs.get(), diskThread, false, 65536, 2);
+        auto* rs = new AudioFormatReaderSource (reader.release(), true);
+        auto bs = std::make_unique<BufferingAudioSource> (rs, diskThread, true, 65536, 2);
         bs->prepareToPlay (jmax (blockSize, 4096), sampleRate);
 
         const SpinLock::ScopedLockType sl (t.lock);
         t.takeStart = startPos;
-        t.takeReader = std::move (rs);
         t.takeSource = std::move (bs);
         t.takeFile = f;
         t.hasTake = true;
+    }
+
+    static std::unique_ptr<AudioFormatReader> openWav (const File& f)
+    {
+        if (! f.existsAsFile()) return nullptr;
+        std::unique_ptr<FileInputStream> in (f.createInputStream());
+        if (in == nullptr) return nullptr;
+        WavAudioFormat wav;
+        std::unique_ptr<AudioFormatReader> r (wav.createReaderFor (in.get(), true));
+        if (r != nullptr) in.release();
+        return r;
+    }
+
+    // Aufnahme einer Spur entfernen; optional Dateien in den Papierkorb
+    void deleteTake (int trackIndex, bool moveFilesToTrash)
+    {
+        if (recording.load()) return;
+        auto& t = *tracks[trackIndex];
+        const File wet = t.takeFile, dry = t.dryFile;
+        t.clearTake();
+        t.takeFile = File();
+        if (moveFilesToTrash)
+        {
+            if (wet.existsAsFile()) wet.moveToTrash();
+            if (dry.existsAsFile()) dry.moveToTrash();
+        }
     }
 
     void newSession()
@@ -822,6 +846,8 @@ public:
         root.setAttribute ("outCh", outCh.load());
         root.setAttribute ("master", (double) masterGain.load());
         root.setAttribute ("session", sessionDir.getFullPathName());
+        root.setAttribute ("theme", uiTheme);
+        root.setAttribute ("eco", uiEco);
         root.setAttribute ("punchOn", punchOn.load());
         root.setAttribute ("punchIn", (String) punchIn.load());
         root.setAttribute ("punchOut", (String) punchOut.load());
@@ -851,6 +877,7 @@ public:
             if (t.hasTake.load())
             {
                 e->setAttribute ("take", t.takeFile.getFullPathName());
+                e->setAttribute ("dry", t.dryFile.getFullPathName());
                 e->setAttribute ("takeStart", (String) t.takeStart);
             }
             if (t.plugin != nullptr)
@@ -873,6 +900,8 @@ public:
         activeTracks = jlimit (1, kMaxTracks, root.getIntAttribute ("active", 4));
         outCh = root.getIntAttribute ("outCh", 0);
         masterGain = (float) root.getDoubleAttribute ("master", 0.9);
+        uiTheme = jlimit (0, 2, root.getIntAttribute ("theme", 0));
+        uiEco = root.getBoolAttribute ("eco", false);
         punchOn = root.getBoolAttribute ("punchOn", false);
         punchIn = root.getStringAttribute ("punchIn").getLargeIntValue();
         punchOut = root.getStringAttribute ("punchOut").getLargeIntValue();
@@ -904,6 +933,7 @@ public:
             t.pan = (float) e->getDoubleAttribute ("pan", 0.0);
 
             const File take (e->getStringAttribute ("take"));
+            if (e->hasAttribute ("dry")) t.dryFile = File (e->getStringAttribute ("dry"));
             if (take.existsAsFile())
                 loadTake (t, take, e->getStringAttribute ("takeStart").getLargeIntValue());
 

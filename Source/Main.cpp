@@ -1,6 +1,141 @@
 #include "Engine.h"
 #include "Exporter.h"
 
+
+//==============================================================================
+// Designs (Studio-Mischpult, Modern flach, Pro-DAW)
+struct Theme
+{
+    String name;
+    Colour bg, panel, panel2, line, text, dim, accent, accent2, ok, btn, btnHi, lane, wave;
+    float radius;
+    bool gradient;
+    bool trackColours;
+};
+
+static Theme makeTheme (int i)
+{
+    auto c = [] (uint32 v) { return Colour (v); };
+    if (i == 1)
+        return { "Modern flach", c (0xff0c0d12), c (0xff14161d), c (0xff1b1e28), c (0xff262a38), c (0xffe8eaf2), c (0xff7d8397),
+                 c (0xff6c8cff), c (0xffff5d7a), c (0xff3ddc97), c (0xff222637), c (0xff2c3148), c (0xff0f1118), c (0xff6c8cff), 9.0f, false, true };
+    if (i == 2)
+        return { "Pro-DAW", c (0xff2a2c30), c (0xff34373c), c (0xff3d4046), c (0xff4a4e55), c (0xffe6e8eb), c (0xff9aa0a8),
+                 c (0xff3b9cff), c (0xffff4d4d), c (0xff5ad17a), c (0xff4a4e55), c (0xff555a62), c (0xff25272b), c (0xff5db3ff), 3.0f, false, false };
+    return { "Studio-Mischpult", c (0xff1a1613), c (0xff26201b), c (0xff312922), c (0xff443a30), c (0xffeadfce), c (0xff9a8b78),
+             c (0xffffb02e), c (0xffe8542a), c (0xff7bc96f), c (0xff4a3f34), c (0xff58493b), c (0xff14110e), c (0xffffb02e), 6.0f, true, false };
+}
+
+static Theme& theme() { static Theme t = makeTheme (0); return t; }
+static int& themeIndex() { static int i = 0; return i; }
+
+static Colour trackColour (int i)
+{
+    if (! theme().trackColours) return theme().wave;
+    return Colour::fromHSV ((float) i * 0.13f + 0.6f, 0.55f, 0.95f, 1.0f);
+}
+
+class DTMLookAndFeel : public LookAndFeel_V4
+{
+public:
+    void apply (const Theme& t)
+    {
+        setColourScheme ({ t.bg, t.panel, t.panel2, t.line, t.text, t.btn, t.text, t.accent, t.text });
+        setColour (TextButton::buttonColourId, t.btn);
+        setColour (TextButton::buttonOnColourId, t.accent);
+        setColour (TextButton::textColourOffId, t.text);
+        setColour (TextButton::textColourOnId, Colour (0xff111111));
+        setColour (ComboBox::backgroundColourId, t.btn);
+        setColour (ComboBox::outlineColourId, t.line);
+        setColour (ComboBox::textColourId, t.text);
+        setColour (ComboBox::arrowColourId, t.dim);
+        setColour (PopupMenu::backgroundColourId, t.panel);
+        setColour (PopupMenu::highlightedBackgroundColourId, t.accent);
+        setColour (PopupMenu::highlightedTextColourId, Colour (0xff111111));
+        setColour (PopupMenu::textColourId, t.text);
+        setColour (Label::textColourId, t.text);
+        setColour (Slider::thumbColourId, t.accent);
+        setColour (Slider::trackColourId, t.accent.withAlpha (0.6f));
+        setColour (Slider::backgroundColourId, t.lane);
+        setColour (ToggleButton::textColourId, t.text);
+        setColour (ToggleButton::tickColourId, t.accent);
+        setColour (ToggleButton::tickDisabledColourId, t.dim);
+        setColour (ResizableWindow::backgroundColourId, t.bg);
+        setColour (ScrollBar::thumbColourId, t.line);
+        setColour (TextEditor::backgroundColourId, t.lane);
+        setColour (TextEditor::textColourId, t.text);
+        setColour (TextEditor::outlineColourId, t.line);
+        setColour (AlertWindow::backgroundColourId, t.panel);
+        setColour (AlertWindow::textColourId, t.text);
+        setColour (ListBox::backgroundColourId, t.lane);
+        setColour (ListBox::textColourId, t.text);
+    }
+
+    void drawButtonBackground (Graphics& g, Button& b, const Colour& bgColour, bool hi, bool down) override
+    {
+        const auto& t = theme();
+        auto r = b.getLocalBounds().toFloat().reduced (0.5f);
+        Colour base = bgColour;
+        if (hi)   base = base.brighter (0.12f);
+        if (down) base = base.darker (0.15f);
+        if (t.gradient)
+            g.setGradientFill (ColourGradient (base.brighter (0.10f), 0, r.getY(), base.darker (0.18f), 0, r.getBottom(), false));
+        else
+            g.setColour (base);
+        g.fillRoundedRectangle (r, t.radius);
+        g.setColour (t.line);
+        g.drawRoundedRectangle (r, t.radius, 1.0f);
+        if (t.gradient)
+        {
+            g.setColour (Colours::white.withAlpha (0.06f));
+            g.drawHorizontalLine ((int) r.getY() + 1, r.getX() + t.radius, r.getRight() - t.radius);
+        }
+    }
+};
+
+static DTMLookAndFeel& dtmLaf() { static DTMLookAndFeel l; return l; }
+
+static void setTheme (int i)
+{
+    themeIndex() = jlimit (0, 2, i);
+    theme() = makeTheme (themeIndex());
+    dtmLaf().apply (theme());
+}
+
+// Transport-Knopf mit Symbol
+class IconButton : public Button
+{
+public:
+    enum Kind { toStart, back, play, stop, rec, fwd };
+    IconButton (Kind k) : Button ({}), kind (k) {}
+    Colour onColour;
+    bool lit = false;
+
+    void paintButton (Graphics& g, bool hi, bool down) override
+    {
+        const auto& t = theme();
+        auto& laf = getLookAndFeel();
+        Colour bgc = lit ? onColour : t.btn;
+        laf.drawButtonBackground (g, *this, bgc, hi, down);
+        auto r = getLocalBounds().toFloat().withSizeKeepingCentre (16.0f, 16.0f);
+        g.setColour (lit ? Colours::white : (kind == rec ? t.accent2 : t.text));
+        Path p;
+        const float x = r.getX(), y = r.getY(), w = r.getWidth(), h = r.getHeight();
+        switch (kind)
+        {
+            case toStart: p.addRectangle (x, y, 2.5f, h); p.addTriangle (x + w, y, x + w, y + h, x + 3.5f, y + h / 2); break;
+            case back:    p.addTriangle (x + w / 2, y, x + w / 2, y + h, x, y + h / 2); p.addTriangle (x + w, y, x + w, y + h, x + w / 2, y + h / 2); break;
+            case play:    p.addTriangle (x + 2, y, x + 2, y + h, x + w, y + h / 2); break;
+            case stop:    p.addRectangle (r.reduced (1.5f)); break;
+            case rec:     p.addEllipse (r.reduced (1.0f)); break;
+            case fwd:     p.addTriangle (x, y, x, y + h, x + w / 2, y + h / 2); p.addTriangle (x + w / 2, y, x + w / 2, y + h, x + w, y + h / 2); break;
+        }
+        g.fillPath (p);
+    }
+private:
+    Kind kind;
+};
+
 //==============================================================================
 class PluginWindow : public DocumentWindow
 {
@@ -28,7 +163,8 @@ public:
     std::function<std::pair<float, float>()> source;
     void paint (Graphics& g) override
     {
-        g.fillAll (Colour (0xff1b1b1b));
+        g.setColour (theme().lane);
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 3.0f);
         if (! source) return;
         auto lv = source();
         auto b = getLocalBounds().reduced (1).toFloat();
@@ -37,7 +173,7 @@ public:
         {
             const float db = Decibels::gainToDecibels (v, -60.0f);
             const float f = jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f);
-            g.setColour (v > 0.98f ? Colours::red : (f > 0.85f ? Colours::orange : Colours::limegreen));
+            g.setColour (v > 0.98f ? theme().accent2 : (f > 0.85f ? Colour (0xffffd23e) : theme().ok));
             g.fillRect (b.getX(), y, b.getWidth() * f, h);
         };
         bar (lv.first, b.getY());
@@ -53,13 +189,17 @@ static constexpr int kLaneX = 34;
 class WaveLane : public Component
 {
 public:
-    WaveLane (Engine& e, Track& t, View& v, Colour c, std::function<void (int64)> seek)
-        : engine (e), track (t), view (v), colour (c), seekFn (std::move (seek)) {}
+    WaveLane (Engine& e, Track& t, View& v, int index, std::function<void (int64)> seek)
+        : engine (e), track (t), view (v), idx (index), seekFn (std::move (seek)) {}
+
+    std::function<void()> onRightClick;
 
     void paint (Graphics& g) override
     {
         const int w = getWidth(), h = getHeight();
-        g.fillAll (Colour (0xff181818));
+        const Colour colour = trackColour (idx);
+        g.setColour (theme().lane);
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), theme().radius);
         const double sr = engine.sampleRate > 0 ? engine.sampleRate : 44100.0;
 
         // Punch-Bereich
@@ -67,9 +207,9 @@ public:
         {
             const float x0 = (float) ((engine.punchIn.load() / sr - view.start) * view.pps);
             const float x1 = (float) ((engine.punchOut.load() / sr - view.start) * view.pps);
-            g.setColour (Colours::red.withAlpha (0.13f));
+            g.setColour (theme().accent2.withAlpha (0.13f));
             g.fillRect (jmax (0.0f, x0), 0.0f, jmax (0.0f, jmin ((float) w, x1) - jmax (0.0f, x0)), (float) h);
-            g.setColour (Colours::red.withAlpha (0.7f));
+            g.setColour (theme().accent2.withAlpha (0.7f));
             if (x0 >= 0 && x0 <= w) g.fillRect (x0, 0.0f, 1.5f, (float) h);
             if (x1 >= 0 && x1 <= w) g.fillRect (x1, 0.0f, 1.5f, (float) h);
         }
@@ -80,7 +220,7 @@ public:
             const double barSec = 60.0 / jmax (20.0, (double) engine.bpm.load()) * engine.beatsPerBar.load();
             if (barSec * view.pps > 12.0)
             {
-                g.setColour (Colour (0xff2a2a2a));
+                g.setColour (theme().text.withAlpha (0.07f));
                 for (double t0 = std::ceil (view.start / barSec) * barSec; t0 < view.start + w / view.pps; t0 += barSec)
                     g.fillRect ((float) ((t0 - view.start) * view.pps), 0.0f, 1.0f, (float) h);
             }
@@ -97,7 +237,7 @@ public:
             g.setColour (colour.withAlpha (0.10f));
             g.fillRect (jmax (0.0f, x0), 0.0f, jmax (0.0f, jmin ((float) w, x1) - jmax (0.0f, x0)), (float) h);
 
-            g.setColour (recNow ? Colours::red.withAlpha (0.9f) : colour);
+            g.setColour (recNow ? theme().accent2 : colour);
             const float mid = h * 0.5f;
             for (int x = 0; x < w; ++x)
             {
@@ -123,8 +263,12 @@ public:
         }
     }
 
-    void mouseDown (const MouseEvent& e) override { seek (e); }
-    void mouseDrag (const MouseEvent& e) override { seek (e); }
+    void mouseDown (const MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu()) { if (onRightClick) onRightClick(); return; }
+        seek (e);
+    }
+    void mouseDrag (const MouseEvent& e) override { if (! e.mods.isPopupMenu()) seek (e); }
 
 private:
     void seek (const MouseEvent& e)
@@ -136,7 +280,7 @@ private:
     Engine& engine;
     Track& track;
     View& view;
-    Colour colour;
+    int idx;
     std::function<void (int64)> seekFn;
 };
 
@@ -148,14 +292,16 @@ public:
 
     void paint (Graphics& g) override
     {
-        g.fillAll (Colour (0xff1f1f1f));
+        g.fillAll (theme().bg);
+        g.setColour (theme().panel2);
+        g.fillRoundedRectangle (getLocalBounds().withTrimmedLeft (kLaneX).toFloat(), 3.0f);
         const int w = getWidth() - kLaneX - 8;
         if (engine.punchOn.load() && engine.punchOut.load() > engine.punchIn.load())
         {
             const double srr = engine.sampleRate > 0 ? engine.sampleRate : 44100.0;
             const float x0 = (float) (kLaneX + (engine.punchIn.load() / srr - view.start) * view.pps);
             const float x1 = (float) (kLaneX + (engine.punchOut.load() / srr - view.start) * view.pps);
-            g.setColour (Colours::red.withAlpha (0.35f));
+            g.setColour (theme().accent2.withAlpha (0.35f));
             g.fillRect (jmax ((float) kLaneX, x0), 0.0f, jmax (0.0f, jmin ((float) getWidth(), x1) - jmax ((float) kLaneX, x0)), (float) getHeight());
         }
         const double ivs[] = { 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600 };
@@ -166,7 +312,7 @@ public:
         for (double t0 = std::ceil (view.start / iv) * iv; t0 < view.start + w / view.pps; t0 += iv)
         {
             const float x = (float) (kLaneX + (t0 - view.start) * view.pps);
-            g.setColour (Colours::grey);
+            g.setColour (theme().dim);
             g.fillRect (x, (float) getHeight() - 7.0f, 1.0f, 7.0f);
             const int m = (int) (t0 / 60.0);
             const double sec = t0 - m * 60.0;
@@ -178,7 +324,7 @@ public:
             const double barSec = 60.0 / jmax (20.0, (double) engine.bpm.load()) * engine.beatsPerBar.load();
             if (barSec * view.pps >= 28.0)
             {
-                g.setColour (Colours::orange.withAlpha (0.8f));
+                g.setColour (theme().accent.withAlpha (0.85f));
                 for (double t0 = std::ceil (view.start / barSec) * barSec; t0 < view.start + w / view.pps; t0 += barSec)
                 {
                     const float x = (float) (kLaneX + (t0 - view.start) * view.pps);
@@ -218,8 +364,10 @@ public:
     void paint (Graphics& g) override
     {
         auto b = getLocalBounds().toFloat().reduced (2.0f);
-        g.setColour (Colour (0xff1b1b1b));
-        g.fillRoundedRectangle (b, 5.0f);
+        g.setColour (theme().lane);
+        g.fillRoundedRectangle (b, theme().radius);
+        g.setColour (theme().line);
+        g.drawRoundedRectangle (b, theme().radius, 1.0f);
 
         const double sr = engine.sampleRate > 0 ? engine.sampleRate : 44100.0;
         const double beatLen = sr * 60.0 / jmax (20.0, (double) engine.bpm.load());
@@ -233,7 +381,8 @@ public:
         const double phase = pb - (double) bi;
         const int inBar = active ? (int) (((bi % bpb) + bpb) % bpb) : -1;
         const bool one = inBar == 0;
-        const Colour accent = countIn ? Colours::orange : (one ? Colour (0xffe03030) : Colour (0xff35c455));
+        const Colour cOne = theme().accent2, cBeat = theme().ok;
+        const Colour accent = countIn ? theme().accent : (one ? cOne : cBeat);
 
         auto area = b.reduced (6.0f);
         if (style == 3)   // Blitz
@@ -263,11 +412,11 @@ public:
             for (int i = 0; i < bpb; ++i)
             {
                 auto r = juce::Rectangle<float> (area.getX() + i * (segW + gap), area.getY() + 6.0f, segW, area.getHeight() - 12.0f);
-                g.setColour (Colour (0xff2c2c2c));
+                g.setColour (theme().panel2);
                 g.fillRect (r);
                 if (active && i <= inBar)
                 {
-                    g.setColour (i == 0 ? Colour (0xffe03030) : Colour (0xff35c455));
+                    g.setColour (i == 0 ? cOne : cBeat);
                     g.fillRect (i < inBar ? r : r.withWidth (r.getWidth() * (float) (1.0 - phase * 0.0)));
                 }
             }
@@ -280,14 +429,14 @@ public:
             for (int i = 0; i < bpb; ++i)
             {
                 const bool cur = active && i == inBar;
-                g.setColour (cur ? (i == 0 ? Colour (0xffe03030) : Colour (0xff35c455)).withMultipliedBrightness (1.0f - (float) phase * 0.5f)
-                                 : Colour (0xff3a3a3a));
+                g.setColour (cur ? (i == 0 ? cOne : cBeat).withMultipliedBrightness (1.0f - (float) phase * 0.5f)
+                                 : theme().panel2);
                 g.fillEllipse (x, area.getCentreY() - d * 0.5f, d, d);
                 x += d + 6.0f;
             }
         }
 
-        g.setColour (Colours::white.withAlpha (0.8f));
+        g.setColour (theme().dim);
         g.setFont (FontOptions (13.0f, Font::bold));
         g.drawText (countIn ? "Vorzaehler" : (active ? String (inBar + 1) + " / " + String (bpb) : "Metronom aus"),
                     getLocalBounds().reduced (6, 2), Justification::topRight);
@@ -303,13 +452,15 @@ class TrackStrip : public Component
 public:
     TrackStrip (Engine& e, int i, View& v, std::function<void (int64)> seek, std::function<void()> showPluginList)
         : engine (e), idx (i), track (*e.tracks[i]), openList (std::move (showPluginList)),
-          lane (e, *e.tracks[i], v, Colour::fromHSV ((float) i * 0.13f + 0.05f, 0.55f, 0.95f, 1.0f), std::move (seek))
+          lane (e, *e.tracks[i], v, i, std::move (seek))
     {
         addAndMakeVisible (lane);
+        lane.onRightClick = [this] { showTakeMenu(); };
 
         addAndMakeVisible (soloBtn);
         soloBtn.setButtonText ("S");
         soloBtn.setColour (TextButton::buttonOnColourId, Colour (0xff2f8fd8));
+        soloBtn.setColour (TextButton::textColourOnId, Colours::white);
         soloBtn.setClickingTogglesState (true);
         soloBtn.onClick = [this] { track.solo = soloBtn.getToggleState(); };
 
@@ -322,7 +473,7 @@ public:
 
         addAndMakeVisible (nameLabel);
         nameLabel.setEditable (true);
-        nameLabel.setColour (Label::backgroundColourId, Colour (0xff2a2a2a));
+        nameLabel.setColour (Label::backgroundColourId, theme().lane);
         nameLabel.onTextChange = [this] { track.name = nameLabel.getText(); };
 
         addAndMakeVisible (instrBtn);
@@ -438,14 +589,62 @@ public:
 
     void paint (Graphics& g) override
     {
-        g.setColour (Colour (0xff242424));
-        g.fillRoundedRectangle (getLocalBounds().reduced (2).toFloat(), 6.0f);
-        g.setColour (Colours::grey);
+        auto rr = getLocalBounds().reduced (2).toFloat();
+        g.setColour (theme().panel);
+        g.fillRoundedRectangle (rr, theme().radius + 2.0f);
+        g.setColour (theme().line);
+        g.drawRoundedRectangle (rr, theme().radius + 2.0f, 1.0f);
+        g.setColour (trackColour (idx));
+        g.fillRoundedRectangle (rr.getX() + 3.0f, rr.getY() + 8.0f, 3.0f, rr.getHeight() - 16.0f, 1.5f);
+        g.setColour (theme().dim);
         g.setFont (16.0f);
         g.drawText (String (idx + 1), 4, 2, 26, 30, Justification::centred);
     }
 
     void repaintLane() { lane.repaint(); }
+
+    void applyTheme()
+    {
+        nameLabel.setColour (Label::backgroundColourId, theme().lane);
+        nameLabel.setColour (Label::textColourId, theme().text);
+        takeLabel.setColour (Label::textColourId, theme().dim);
+        armBtn.setColour (TextButton::buttonOnColourId, theme().accent2);
+        repaint();
+    }
+
+    void showTakeMenu()
+    {
+        PopupMenu m;
+        const bool has = track.hasTake.load();
+        const bool rec = engine.recording.load();
+        m.addSectionHeader (track.name);
+        m.addItem (1, "Aufnahme aus Spur entfernen (Datei bleibt)", has && ! rec);
+        m.addItem (2, "Aufnahme loeschen (Dateien in den Papierkorb)", has && ! rec);
+        m.addSeparator();
+        m.addItem (3, "Aufnahme im Finder/Explorer zeigen", has);
+        if (rec) m.addItem (0, "(waehrend der Aufnahme gesperrt)", false);
+
+        m.showMenuAsync (PopupMenu::Options(), [safe = SafePointer<TrackStrip> (this)] (int r)
+        {
+            if (safe == nullptr || r == 0) return;
+            auto& self = *safe;
+            if (r == 3) { self.track.takeFile.revealToUser(); return; }
+            if (r == 1) { self.engine.deleteTake (self.idx, false); self.lane.repaint(); self.engine.saveSetup(); return; }
+            if (r == 2)
+            {
+                auto opts = MessageBoxOptions::makeOptionsOkCancel (MessageBoxIconType::QuestionIcon, "Aufnahme loeschen",
+                    "Die Aufnahme von \"" + self.track.name + "\" wird geloescht.\nDie Dateien (nass und trocken) kommen in den Papierkorb.",
+                    "Loeschen", "Abbrechen");
+                AlertWindow::showAsync (opts, [safe] (int res)
+                {
+                    if (safe == nullptr || res != 1) return;
+                    safe->engine.deleteTake (safe->idx, true);
+                    safe->lane.repaint();
+                    safe->engine.saveSetup();
+                });
+            }
+        });
+    }
 
     void resized() override
     {
@@ -560,13 +759,31 @@ public:
             b.setMouseClickGrabsKeyboardFocus (false);
             addAndMakeVisible (b);
         };
-        setupBtn (toStartBtn, "|<", [this] { engine.toStart(); view.start = 0.0; });
-        setupBtn (backBtn, "<<", [this] { engine.skip (-5.0); });
-        setupBtn (playBtn, "Play", [this] { engine.play(); });
-        setupBtn (stopBtn, "Stop", [this] { engine.stop(); afterStop(); });
-        setupBtn (recBtn, "Rec", [this] { startRecording(); });
-        setupBtn (fwdBtn, ">>", [this] { engine.skip (5.0); });
-        recBtn.setColour (TextButton::buttonColourId, Colour (0xff8a1c1c));
+        auto setupIcon = [this] (IconButton& b, const String& tip, std::function<void()> fn)
+        {
+            b.setTooltip (tip);
+            b.onClick = std::move (fn);
+            b.setMouseClickGrabsKeyboardFocus (false);
+            addAndMakeVisible (b);
+        };
+        setupIcon (toStartBtn, "Zum Anfang", [this] { engine.toStart(); view.start = 0.0; });
+        setupIcon (backBtn, "5 s zurueck", [this] { engine.skip (-5.0); });
+        setupIcon (playBtn, "Play (Leertaste)", [this] { engine.play(); });
+        setupIcon (stopBtn, "Stop (Leertaste)", [this] { engine.stop(); afterStop(); });
+        setupIcon (recBtn, "Aufnahme", [this] { startRecording(); });
+        setupIcon (fwdBtn, "5 s vor", [this] { engine.skip (5.0); });
+
+        // Design + Sparmodus
+        addAndMakeVisible (themeBox);
+        themeBox.addItem ("Design: Studio-Mischpult", 1);
+        themeBox.addItem ("Design: Modern flach", 2);
+        themeBox.addItem ("Design: Pro-DAW", 3);
+        themeBox.setSelectedId (engine.uiTheme + 1, dontSendNotification);
+        themeBox.onChange = [this] { engine.uiTheme = themeBox.getSelectedId() - 1; applyTheme(); };
+        addAndMakeVisible (ecoBtn);
+        ecoBtn.setButtonText ("Sparmodus");
+        ecoBtn.setToggleState (engine.uiEco, dontSendNotification);
+        ecoBtn.onClick = [this] { engine.uiEco = ecoBtn.getToggleState(); startTimerHz (engine.uiEco ? 15 : 30); };
 
         setupBtn (audioBtn, "Audio", [this] { showAudioSettings(); });
         setupBtn (midiBtn, "MIDI neu", [this] { engine.refreshMidiInputs(); });
@@ -678,7 +895,8 @@ public:
         refreshDevices();
         setActive (engine.activeTracks.load());
         setSize (1280, 760);
-        startTimerHz (30);
+        applyTheme();
+        startTimerHz (engine.uiEco ? 15 : 30);
         status = "Bereit.";
     }
 
@@ -693,7 +911,27 @@ public:
         strips.clear();
     }
 
-    void paint (Graphics& g) override { g.fillAll (Colour (0xff161616)); }
+    void paint (Graphics& g) override { g.fillAll (theme().bg); }
+
+    void applyTheme()
+    {
+        setTheme (engine.uiTheme);
+        playBtn.onColour = theme().ok;
+        recBtn.onColour = theme().accent2;
+        timeLabel.setColour (Label::textColourId, theme().accent);
+        timeLabel.setColour (Label::backgroundColourId, theme().lane);
+        timeLabel.setColour (Label::outlineColourId, theme().line);
+        statusLabel.setColour (Label::textColourId, theme().dim);
+        for (auto* s2 : strips) s2->applyTheme();
+        if (auto* top = getTopLevelComponent())
+        {
+            if (auto* dw = dynamic_cast<DocumentWindow*> (top)) dw->setBackgroundColour (theme().bg);
+            top->sendLookAndFeelChange();
+            top->repaint();
+        }
+        sendLookAndFeelChange();
+        repaint();
+    }
 
     void resized() override
     {
@@ -727,7 +965,9 @@ public:
         zoomInBtn.setBounds (t2.removeFromLeft (28)); t2.removeFromLeft (10);
         newSessionBtn.setBounds (t2.removeFromLeft (104)); t2.removeFromLeft (4);
         exportBtn.setBounds (t2.removeFromLeft (124)); t2.removeFromLeft (4);
-        saveBtn.setBounds (t2.removeFromLeft (120));
+        saveBtn.setBounds (t2.removeFromLeft (120)); t2.removeFromLeft (10);
+        themeBox.setBounds (t2.removeFromLeft (200)); t2.removeFromLeft (6);
+        ecoBtn.setBounds (t2.removeFromLeft (110));
 
         r.removeFromTop (6);
         auto t3 = r.removeFromTop (30);
@@ -815,8 +1055,9 @@ private:
         }
 
         const bool rec = engine.recording.load();
-        recBtn.setColour (TextButton::buttonColourId, rec ? Colours::red : Colour (0xff8a1c1c));
-        playBtn.setColour (TextButton::buttonColourId, engine.playing.load() ? Colour (0xff2b7a2b) : Colour (0xff3a3a3a));
+        if (recBtn.lit != rec) { recBtn.lit = rec; recBtn.repaint(); }
+        const bool pl = engine.playing.load();
+        if (playBtn.lit != pl) { playBtn.lit = pl; playBtn.repaint(); }
 
         // Ansicht folgt der Abspielposition
         const double visible = jmax (1.0, (double) (getWidth() - kLaneX - 24)) / view.pps;
@@ -1044,15 +1285,18 @@ private:
                 }
             }
             auto dir = engine.sessionDir.getChildFile ("Export_" + Time::getCurrentTime().formatted ("%H-%M-%S"));
-            ExportJob job (items, dir, wav, mp3, lame);
-            job.runThread();
-            if (job.error.isNotEmpty())
-                status = "Export: " + job.error;
-            else
+            auto* job = new ExportJob (items, dir, wav, mp3, lame);
+            job->onDone = [safe = SafePointer<MainComponent> (this)] (ExportJob& j)
             {
-                status = "Export fertig: " + dir.getFullPathName();
-                dir.revealToUser();
-            }
+                if (safe == nullptr) return;
+                if (j.error.isNotEmpty()) safe->status = "Export: " + j.error;
+                else
+                {
+                    safe->status = "Export fertig: " + j.outputDir().getFullPathName();
+                    j.outputDir().revealToUser();
+                }
+            };
+            job->launchThread();
         }), true);
     }
 
@@ -1064,7 +1308,11 @@ private:
     Component content;
     Viewport viewport;
 
-    TextButton toStartBtn, backBtn, playBtn, stopBtn, recBtn, fwdBtn;
+    TooltipWindow tooltips { this, 600 };
+    IconButton toStartBtn { IconButton::toStart }, backBtn { IconButton::back }, playBtn { IconButton::play },
+               stopBtn { IconButton::stop }, recBtn { IconButton::rec }, fwdBtn { IconButton::fwd };
+    ComboBox themeBox;
+    ToggleButton ecoBtn;
     TextButton audioBtn, midiBtn, pluginsBtn, lessBtn, moreBtn, zoomOutBtn, zoomInBtn, newSessionBtn, exportBtn, saveBtn;
     TextButton metOnBtn, tapBtn, punchBtn, setInBtn, setOutBtn;
     ComboBox preRollBox;
@@ -1088,13 +1336,13 @@ class DTMHosterApp : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "DTM Hoster"; }
-    const String getApplicationVersion() override { return "0.1.0"; }
+    const String getApplicationVersion() override { return "0.4.0"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
     {
-        LookAndFeel::setDefaultLookAndFeel (&laf);
-        laf.setColourScheme (LookAndFeel_V4::getDarkColourScheme());
+        setTheme (0);
+        LookAndFeel::setDefaultLookAndFeel (&dtmLaf());
         window = std::make_unique<MainWindow> (getApplicationName());
     }
     void shutdown() override { window.reset(); LookAndFeel::setDefaultLookAndFeel (nullptr); }
@@ -1117,7 +1365,6 @@ public:
     };
 
 private:
-    LookAndFeel_V4 laf;
     std::unique_ptr<MainWindow> window;
 };
 

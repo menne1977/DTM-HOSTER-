@@ -51,3 +51,11 @@ Tracks mit Aufnahme rechnen waehrend der Wiedergabe das Plugin nicht mit (spart 
 Alles, was scharf geschaltet ist oder keine Aufnahme hat, laeuft live ueber die Plugins zum Ausgang. Bei gestopptem Transport
 hoerst du alle Spuren live. Spuren mit Aufnahme, die nicht scharf sind, spielen waehrend Play ihre Aufnahme ab;
 mit scharfer Spur (Rec an der Spur, ohne oben Rec) hoerst du sie live.
+
+## Version 0.4
+- Absturz nach der Aufnahme / nach Stop behoben (Wiedergabe-Quelle wurde in falscher Reihenfolge freigegeben).
+- Export laeuft ohne Modal-Schleife (stabiler auf dem Mac).
+- Rechtsklick auf eine Spur-Welle: Aufnahme entfernen, Aufnahme loeschen (Papierkorb, mit Rueckfrage), im Finder zeigen.
+- Drei Designs (Studio-Mischpult, Modern flach, Pro-DAW) oben rechts waehlbar, wird gespeichert.
+- Sparmodus: Anzeige mit 15 statt 30 Bildern pro Sekunde.
+- Transport-Knoepfe mit Symbolen.
