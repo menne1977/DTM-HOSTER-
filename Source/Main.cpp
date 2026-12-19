@@ -1183,7 +1183,7 @@ private:
                 const double ms = 1000.0 * (bs + dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples()) / dev->getCurrentSampleRate();
                 info = dev->getName() + " | " + String ((int) dev->getCurrentSampleRate()) + " Hz | Puffer " + String (bs)
                        + " | Latenz ca. " + String (ms, 1) + " ms | CPU "
-                       + String (engine.deviceManager.getCpuUsage() * 100.0, 0) + " %";
+                       + String (roundToInt (engine.deviceManager.getCpuUsage() * 100.0)) + " %";
             }
             else info = "Kein Audio-Geraet - Audio-Einstellungen oeffnen";
             statusLabel.setText (info + "   |   " + status, dontSendNotification);
