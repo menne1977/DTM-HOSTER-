@@ -479,6 +479,7 @@ public:
         if (recording.load()) return {};
 
         if (sessionDir == File()) newSession();
+        sessionDir.createDirectory();
         if (! sessionDir.isDirectory()) return "Ordner kann nicht angelegt werden: " + sessionDir.getFullPathName();
 
         WavAudioFormat wav;
@@ -836,35 +837,63 @@ public:
             knownPlugins.recreateFromXml (*xml);
     }
 
-    void saveSetup()
-    {
-        XmlElement root ("DTMHoster");
-        if (auto st = deviceManager.createStateXml())
-            root.addChildElement (st.release());
+    //==============================================================================
+    // Lieder und Vorlagen
+    String songName;
 
-        root.setAttribute ("active", activeTracks.load());
-        root.setAttribute ("outCh", outCh.load());
-        root.setAttribute ("master", (double) masterGain.load());
-        root.setAttribute ("session", sessionDir.getFullPathName());
-        root.setAttribute ("theme", uiTheme);
-        root.setAttribute ("eco", uiEco);
-        root.setAttribute ("punchOn", punchOn.load());
-        root.setAttribute ("punchIn", (String) punchIn.load());
-        root.setAttribute ("punchOut", (String) punchOut.load());
-        root.setAttribute ("preRoll", (double) preRoll.load());
-        root.setAttribute ("metOn", metOn.load());
-        root.setAttribute ("bpm", (double) bpm.load());
-        root.setAttribute ("bpb", beatsPerBar.load());
-        root.setAttribute ("subdiv", subdiv.load());
-        root.setAttribute ("clickType", clickType.load());
-        root.setAttribute ("countIn", countInBars.load());
-        root.setAttribute ("clickOut", clickOutCh.load());
-        root.setAttribute ("metVol", (double) metVol.load());
+    static File getBaseDir()     { return File::getSpecialLocation (File::userMusicDirectory).getChildFile ("DTM Hoster"); }
+    static File getSongsDir()    { return getBaseDir().getChildFile ("Lieder"); }
+    static File getTemplatesDir(){ return getBaseDir().getChildFile ("Vorlagen"); }
+    static constexpr const char* songFileName = "lied.dtmlied";
+
+    static Array<File> listSongs()
+    {
+        Array<File> r;
+        for (auto& f : getSongsDir().findChildFiles (File::findDirectories, false))
+            if (f.getChildFile (songFileName).existsAsFile()) r.add (f);
+        std::sort (r.begin(), r.end(), [] (const File& x, const File& y)
+                   { return x.getChildFile (songFileName).getLastModificationTime() > y.getChildFile (songFileName).getLastModificationTime(); });
+        return r;
+    }
+
+    static Array<File> listTemplates()
+    {
+        auto r = getTemplatesDir().findChildFiles (File::findFiles, false, "*.dtmvorlage");
+        std::sort (r.begin(), r.end(), [] (const File& x, const File& y) { return x.getFileName().compareIgnoreCase (y.getFileName()) < 0; });
+        return r;
+    }
+
+    bool isSavedSong() const { return sessionDir.getParentDirectory() == getSongsDir() && songName.isNotEmpty(); }
+
+    // Zustand ohne Geraete-Einstellungen; Pfade relativ zum Lied-Ordner, wenn moeglich
+    std::unique_ptr<XmlElement> createState (bool includeTakes)
+    {
+        auto root = std::make_unique<XmlElement> ("DTMState");
+        root->setAttribute ("active", activeTracks.load());
+        root->setAttribute ("outCh", outCh.load());
+        root->setAttribute ("master", (double) masterGain.load());
+        root->setAttribute ("punchOn", punchOn.load());
+        root->setAttribute ("punchIn", (String) punchIn.load());
+        root->setAttribute ("punchOut", (String) punchOut.load());
+        root->setAttribute ("preRoll", (double) preRoll.load());
+        root->setAttribute ("metOn", metOn.load());
+        root->setAttribute ("bpm", (double) bpm.load());
+        root->setAttribute ("bpb", beatsPerBar.load());
+        root->setAttribute ("subdiv", subdiv.load());
+        root->setAttribute ("clickType", clickType.load());
+        root->setAttribute ("countIn", countInBars.load());
+        root->setAttribute ("clickOut", clickOutCh.load());
+        root->setAttribute ("metVol", (double) metVol.load());
+
+        auto pathFor = [this] (const File& f)
+        {
+            return f.getParentDirectory() == sessionDir ? f.getFileName() : f.getFullPathName();
+        };
 
         for (int i = 0; i < kMaxTracks; ++i)
         {
             auto& t = *tracks[i];
-            auto* e = root.createNewChildElement ("Track");
+            auto* e = root->createNewChildElement ("Track");
             e->setAttribute ("name", t.name);
             e->setAttribute ("instrument", t.instrument.load());
             e->setAttribute ("inCh", t.inCh.load());
@@ -874,10 +903,10 @@ public:
             e->setAttribute ("midi", t.midiOn.load());
             e->setAttribute ("solo", t.solo.load());
             e->setAttribute ("pan", (double) t.pan.load());
-            if (t.hasTake.load())
+            if (includeTakes && t.hasTake.load())
             {
-                e->setAttribute ("take", t.takeFile.getFullPathName());
-                e->setAttribute ("dry", t.dryFile.getFullPathName());
+                e->setAttribute ("take", pathFor (t.takeFile));
+                if (t.dryFile.existsAsFile()) e->setAttribute ("dry", pathFor (t.dryFile));
                 e->setAttribute ("takeStart", (String) t.takeStart);
             }
             if (t.plugin != nullptr)
@@ -889,19 +918,16 @@ public:
                 e->setAttribute ("pluginState", mb.toBase64Encoding());
             }
         }
-        getSetupFile().getParentDirectory().createDirectory();
-        root.writeTo (getSetupFile());
+        return root;
     }
 
-    std::unique_ptr<XmlElement> readSetup() { return parseXML (getSetupFile()); }
-
-    void applySetup (const XmlElement& root)
+    // Vorsicht: Plugin-Fenster muessen vorher geschlossen sein (macht die Oberflaeche)
+    void applyState (const XmlElement& root, bool loadTakes, const File& baseDir)
     {
+        stop();
         activeTracks = jlimit (1, kMaxTracks, root.getIntAttribute ("active", 4));
-        outCh = root.getIntAttribute ("outCh", 0);
+        outCh = root.getIntAttribute ("outCh", outCh.load());
         masterGain = (float) root.getDoubleAttribute ("master", 0.9);
-        uiTheme = jlimit (0, 2, root.getIntAttribute ("theme", 0));
-        uiEco = root.getBoolAttribute ("eco", false);
         punchOn = root.getBoolAttribute ("punchOn", false);
         punchIn = root.getStringAttribute ("punchIn").getLargeIntValue();
         punchOut = root.getStringAttribute ("punchOut").getLargeIntValue();
@@ -914,15 +940,19 @@ public:
         countInBars = root.getIntAttribute ("countIn", 0);
         clickOutCh = root.getIntAttribute ("clickOut", -1);
         metVol = (float) root.getDoubleAttribute ("metVol", 0.6);
-        const String s = root.getStringAttribute ("session");
-        if (s.isNotEmpty()) sessionDir = File (s);
+
+        auto resolve = [&baseDir] (const String& p) -> File
+        {
+            if (p.isEmpty()) return {};
+            return File::isAbsolutePath (p) ? File (p) : baseDir.getChildFile (p);
+        };
 
         int i = 0;
         for (auto* e : root.getChildWithTagNameIterator ("Track"))
         {
             if (i >= kMaxTracks) break;
             auto& t = *tracks[i];
-            t.name = e->getStringAttribute ("name", t.name);
+            t.name = e->getStringAttribute ("name", "Spur " + String (i + 1));
             t.instrument = e->getBoolAttribute ("instrument");
             t.inCh = e->getIntAttribute ("inCh", -1);
             t.stereoIn = e->getBoolAttribute ("stereo");
@@ -931,24 +961,175 @@ public:
             t.midiOn = e->getBoolAttribute ("midi");
             t.solo = e->getBoolAttribute ("solo");
             t.pan = (float) e->getDoubleAttribute ("pan", 0.0);
+            t.arm = false;
 
-            const File take (e->getStringAttribute ("take"));
-            if (e->hasAttribute ("dry")) t.dryFile = File (e->getStringAttribute ("dry"));
-            if (take.existsAsFile())
-                loadTake (t, take, e->getStringAttribute ("takeStart").getLargeIntValue());
-
-            if (auto* d = e->getChildByName ("PLUGIN"))
+            t.clearTake();
+            t.takeFile = File(); t.dryFile = File();
+            if (loadTakes)
             {
-                PluginDescription desc;
-                if (desc.loadFromXml (*d))
+                const File take = resolve (e->getStringAttribute ("take"));
+                t.dryFile = resolve (e->getStringAttribute ("dry"));
+                if (take.existsAsFile())
+                    loadTake (t, take, e->getStringAttribute ("takeStart").getLargeIntValue());
+            }
+
+            PluginDescription desc;
+            auto* d = e->getChildByName ("PLUGIN");
+            if (d != nullptr && desc.loadFromXml (*d))
+            {
+                MemoryBlock mb;
+                mb.fromBase64Encoding (e->getStringAttribute ("pluginState"));
+                if (t.plugin != nullptr && t.pluginDesc.createIdentifierString() == desc.createIdentifierString())
                 {
-                    MemoryBlock mb;
-                    mb.fromBase64Encoding (e->getStringAttribute ("pluginState"));
+                    if (mb.getSize() > 0) t.plugin->setStateInformation (mb.getData(), (int) mb.getSize());
+                }
+                else
+                {
+                    removePlugin (i);
                     loadPlugin (i, desc, nullptr, &mb);
                 }
             }
+            else
+            {
+                removePlugin (i);
+            }
             ++i;
         }
+        position = 0;
+    }
+
+    bool writeSongFile()
+    {
+        if (! sessionDir.isDirectory()) sessionDir.createDirectory();
+        auto st = createState (true);
+        st->setTagName ("DTMLied");
+        st->setAttribute ("name", songName);
+        return st->writeTo (sessionDir.getChildFile (songFileName));
+    }
+
+    // Lied speichern (bei neuem Namen werden die Aufnahmen in den Lied-Ordner kopiert)
+    String saveSongAs (const String& rawName)
+    {
+        const String name = File::createLegalFileName (rawName.trim());
+        if (name.isEmpty()) return "Bitte einen Namen eingeben.";
+        auto dir = getSongsDir().getChildFile (name);
+        if (dir != sessionDir)
+        {
+            if (! dir.createDirectory()) return "Ordner kann nicht angelegt werden: " + dir.getFullPathName();
+            for (auto* t : tracks)
+            {
+                auto copyIn = [&dir] (File& f)
+                {
+                    if (! f.existsAsFile() || f.getParentDirectory() == dir) return;
+                    auto dst = dir.getChildFile (f.getFileName());
+                    if (dst.existsAsFile() || f.copyFileTo (dst)) f = dst;
+                };
+                if (t->hasTake.load()) { copyIn (t->takeFile); copyIn (t->dryFile); }
+            }
+            sessionDir = dir;
+        }
+        songName = rawName.trim();
+        return writeSongFile() ? String() : "Lied konnte nicht gespeichert werden.";
+    }
+
+    String loadSong (const File& dir)
+    {
+        auto xml = parseXML (dir.getChildFile (songFileName));
+        if (xml == nullptr) return "Lied-Datei nicht lesbar: " + dir.getFullPathName();
+        sessionDir = dir;
+        songName = xml->getStringAttribute ("name", dir.getFileName());
+        applyState (*xml, true, dir);
+        return {};
+    }
+
+    void newSong (const String& rawName)
+    {
+        stop();
+        for (auto* t : tracks) { t->clearTake(); t->takeFile = File(); t->dryFile = File(); t->arm = false; }
+        const String name = File::createLegalFileName (rawName.trim());
+        songName = rawName.trim();
+        if (name.isNotEmpty())
+        {
+            auto dir = getSongsDir().getChildFile (name);
+            if (dir.exists()) dir = dir.getNonexistentSibling (false);
+            sessionDir = dir;
+            sessionDir.createDirectory();
+            writeSongFile();
+        }
+        else newSession();
+        position = 0;
+    }
+
+    String saveTemplate (const String& rawName)
+    {
+        const String name = File::createLegalFileName (rawName.trim());
+        if (name.isEmpty()) return "Bitte einen Namen eingeben.";
+        getTemplatesDir().createDirectory();
+        auto st = createState (false);
+        st->setTagName ("DTMVorlage");
+        st->setAttribute ("name", rawName.trim());
+        return st->writeTo (getTemplatesDir().getChildFile (name + ".dtmvorlage")) ? String() : "Vorlage konnte nicht gespeichert werden.";
+    }
+
+    // Vorlage auf das aktuelle Lied anwenden (Aufnahmen bleiben, wenn keepTakes)
+    String applyTemplate (const File& f, bool keepTakes)
+    {
+        auto xml = parseXML (f);
+        if (xml == nullptr) return "Vorlage nicht lesbar.";
+        if (keepTakes)
+        {
+            // Aufnahmen merken und nach dem Anwenden wiederherstellen
+            struct Keep { File take, dry; int64 start; bool has; };
+            Array<Keep> keep;
+            for (auto* t : tracks) keep.add ({ t->takeFile, t->dryFile, t->takeStart, t->hasTake.load() });
+            applyState (*xml, false, {});
+            for (int i = 0; i < kMaxTracks; ++i)
+                if (keep[i].has && keep[i].take.existsAsFile())
+                {
+                    tracks[i]->dryFile = keep[i].dry;
+                    loadTake (*tracks[i], keep[i].take, keep[i].start);
+                }
+        }
+        else applyState (*xml, false, {});
+        return {};
+    }
+
+    //==============================================================================
+    // Letzter Zustand (beim Beenden / nach jeder Aufnahme)
+    void saveSetup()
+    {
+        auto root = createState (true);
+        root->setTagName ("DTMHoster");
+        if (auto st = deviceManager.createStateXml())
+            root->addChildElement (st.release());
+        root->setAttribute ("session", sessionDir.getFullPathName());
+        root->setAttribute ("song", songName);
+        root->setAttribute ("theme", uiTheme);
+        root->setAttribute ("eco", uiEco);
+
+        // Lied-Ordner immer mit aktualisieren
+        if (isSavedSong()) writeSongFile();
+
+        // relative Pfade im Setup als absolute speichern
+        for (auto* e : root->getChildWithTagNameIterator ("Track"))
+            for (auto* att : { "take", "dry" })
+                if (e->hasAttribute (att) && ! File::isAbsolutePath (e->getStringAttribute (att)))
+                    e->setAttribute (att, sessionDir.getChildFile (e->getStringAttribute (att)).getFullPathName());
+
+        getSetupFile().getParentDirectory().createDirectory();
+        root->writeTo (getSetupFile());
+    }
+
+    std::unique_ptr<XmlElement> readSetup() { return parseXML (getSetupFile()); }
+
+    void applySetup (const XmlElement& root)
+    {
+        uiTheme = jlimit (0, 2, root.getIntAttribute ("theme", 0));
+        uiEco = root.getBoolAttribute ("eco", false);
+        const String s = root.getStringAttribute ("session");
+        if (s.isNotEmpty()) sessionDir = File (s);
+        songName = root.getStringAttribute ("song");
+        applyState (root, true, sessionDir);
     }
 
 private:

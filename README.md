@@ -59,3 +59,11 @@ mit scharfer Spur (Rec an der Spur, ohne oben Rec) hoerst du sie live.
 - Drei Designs (Studio-Mischpult, Modern flach, Pro-DAW) oben rechts waehlbar, wird gespeichert.
 - Sparmodus: Anzeige mit 15 statt 30 Bildern pro Sekunde.
 - Transport-Knoepfe mit Symbolen.
+
+## Version 0.5: Lieder und Vorlagen
+- Knopf **Lied**: Neues Lied, Lied oeffnen (Liste), Lied speichern, Lied speichern unter, Lied-Ordner zeigen.
+  Jedes Lied ist ein Ordner in `Musik/DTM Hoster/Lieder/<Name>/` mit allen Aufnahmen und der Datei `lied.dtmlied`.
+  Nach jeder Aufnahme und vor dem Wechsel wird das aktuelle Lied automatisch gesichert.
+- Knopf **Vorlagen**: aktuelle Spuren als Vorlage speichern (Namen, Eingaenge, Plugins mit Einstellungen, Pegel, Pan,
+  Metronom - ohne Aufnahmen), Neues Lied aus Vorlage, Vorlage auf das aktuelle Lied anwenden, Vorlage loeschen.
+  Vorlagen liegen in `Musik/DTM Hoster/Vorlagen/`.

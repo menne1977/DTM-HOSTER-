@@ -602,6 +602,7 @@ public:
     }
 
     void repaintLane() { lane.repaint(); }
+    void closeEditorNow() { win.reset(); }
 
     void applyTheme()
     {
@@ -804,9 +805,11 @@ public:
         preRollBox.addItem ("Pre-Roll 3 s", 3);
         preRollBox.addItem ("Pre-Roll 5 s", 4);
         preRollBox.onChange = [this] { const float v[] = { 0.0f, 2.0f, 3.0f, 5.0f }; engine.preRoll = v[jlimit (0, 3, preRollBox.getSelectedId() - 1)]; };
-        setupBtn (newSessionBtn, "Neue Session", [this] { newSession(); });
+        setupBtn (newSessionBtn, "Lied", [this] { showSongMenu(); });
         setupBtn (exportBtn, "Export WAV/MP3", [this] { showExport(); });
-        setupBtn (saveBtn, "Setup speichern", [this] { engine.saveSetup(); status = "Setup gespeichert."; });
+        setupBtn (saveBtn, "Vorlagen", [this] { showTemplateMenu(); });
+        addAndMakeVisible (songLabel);
+        songLabel.setFont (FontOptions (15.0f, Font::bold));
 
         addAndMakeVisible (outBox);
         outBox.onChange = [this] { engine.outCh = (outBox.getSelectedId() - 1) * 2; };
@@ -916,6 +919,7 @@ public:
     void applyTheme()
     {
         setTheme (engine.uiTheme);
+        songLabel.setColour (Label::textColourId, theme().accent);
         playBtn.onColour = theme().ok;
         recBtn.onColour = theme().accent2;
         timeLabel.setColour (Label::textColourId, theme().accent);
@@ -963,9 +967,9 @@ public:
         zoomLabel.setBounds (t2.removeFromLeft (46));
         zoomOutBtn.setBounds (t2.removeFromLeft (28)); t2.removeFromLeft (2);
         zoomInBtn.setBounds (t2.removeFromLeft (28)); t2.removeFromLeft (10);
-        newSessionBtn.setBounds (t2.removeFromLeft (104)); t2.removeFromLeft (4);
+        newSessionBtn.setBounds (t2.removeFromLeft (70)); t2.removeFromLeft (4);
         exportBtn.setBounds (t2.removeFromLeft (124)); t2.removeFromLeft (4);
-        saveBtn.setBounds (t2.removeFromLeft (120)); t2.removeFromLeft (10);
+        saveBtn.setBounds (t2.removeFromLeft (90)); t2.removeFromLeft (10);
         themeBox.setBounds (t2.removeFromLeft (200)); t2.removeFromLeft (6);
         ecoBtn.setBounds (t2.removeFromLeft (110));
 
@@ -989,7 +993,8 @@ public:
         setInBtn.setBounds (t4.removeFromLeft (140)); t4.removeFromLeft (4);
         setOutBtn.setBounds (t4.removeFromLeft (150)); t4.removeFromLeft (10);
         punchLabel.setBounds (t4.removeFromLeft (260)); t4.removeFromLeft (4);
-        preRollBox.setBounds (t4.removeFromLeft (130));
+        preRollBox.setBounds (t4.removeFromLeft (130)); t4.removeFromLeft (16);
+        songLabel.setBounds (t4);
 
         r.removeFromTop (6);
         statusLabel.setBounds (r.removeFromBottom (24));
@@ -1076,6 +1081,10 @@ private:
             for (auto* s2 : strips) s2->repaintLane();
         }
 
+        {
+            const String sn = engine.songName.isNotEmpty() ? "Lied: " + engine.songName : String ("Lied: (ohne Namen - Lied > Speichern unter)");
+            if (songLabel.getText() != sn) songLabel.setText (sn, dontSendNotification);
+        }
         if (++statusTick % 15 == 0)
         {
             String info;
@@ -1195,14 +1204,190 @@ private:
         status = "Gestoppt. Aufnahmen in: " + engine.sessionDir.getFullPathName();
     }
 
-    void newSession()
+    //==============================================================================
+    // Lieder / Vorlagen
+    void askName (const String& title, const String& message, const String& def, std::function<void (String)> done)
+    {
+        auto* aw = new AlertWindow (title, message, MessageBoxIconType::NoIcon, this);
+        aw->addTextEditor ("name", def, "Name:");
+        aw->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
+        aw->addButton ("Abbrechen", 0, KeyPress (KeyPress::escapeKey));
+        aw->enterModalState (true, ModalCallbackFunction::create ([aw, done] (int r)
+        {
+            if (r == 1 && done) done (aw->getTextEditorContents ("name").trim());
+        }), true);
+    }
+
+    void prepareSwitch()
     {
         engine.stop();
-        for (auto* t : engine.tracks) t->clearTake();
-        engine.newSession();
-        engine.toStart();
+        for (auto* s2 : strips) s2->closeEditorNow();
+        if (engine.isSavedSong()) engine.writeSongFile();   // aktuelles Lied vorher sichern
+    }
+
+    void afterSwitch (const String& msg)
+    {
         view.start = 0.0;
-        status = "Neue Session: " + engine.sessionDir.getFullPathName();
+        syncMetronomeUi();
+        punchBtn.setToggleState (engine.punchOn.load(), dontSendNotification);
+        refreshDevices();
+        setActive (engine.activeTracks.load());
+        for (auto* s2 : strips) { s2->refreshAll(); s2->repaintLane(); }
+        engine.saveSetup();
+        status = msg;
+        repaint();
+    }
+
+    void showError (const String& err)
+    {
+        AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "DTM Hoster", err);
+    }
+
+    void showSongMenu()
+    {
+        if (engine.recording.load()) return;
+        PopupMenu m, open;
+        auto songs = Engine::listSongs();
+        for (int i = 0; i < songs.size(); ++i)
+            open.addItem (100 + i, songs[i].getFileName(), true, songs[i] == engine.sessionDir);
+        if (songs.isEmpty()) open.addItem (99, "(noch keine Lieder gespeichert)", false);
+
+        m.addItem (1, "Neues Lied...");
+        m.addSubMenu ("Lied oeffnen", open);
+        m.addSeparator();
+        m.addItem (2, "Lied speichern", true);
+        m.addItem (3, "Lied speichern unter...");
+        m.addSeparator();
+        m.addItem (4, "Lied-Ordner zeigen");
+
+        m.showMenuAsync (PopupMenu::Options().withTargetComponent (&newSessionBtn),
+            [safe = SafePointer<MainComponent> (this), songs] (int r)
+            {
+                if (safe == nullptr || r == 0) return;
+                auto& self = *safe;
+                if (r == 1)
+                {
+                    self.askName ("Neues Lied", "Name fuer das neue Lied (Spuren und Plugins bleiben, Aufnahmen werden leer):",
+                                  "Lied " + Time::getCurrentTime().formatted ("%d.%m. %H-%M"),
+                                  [safe] (String n)
+                                  {
+                                      if (safe == nullptr) return;
+                                      safe->prepareSwitch();
+                                      safe->engine.newSong (n);
+                                      safe->afterSwitch ("Neues Lied: " + n);
+                                  });
+                }
+                else if (r == 2 || r == 3)
+                {
+                    if (r == 2 && self.engine.isSavedSong())
+                    {
+                        self.engine.writeSongFile();
+                        self.status = "Lied gespeichert: " + self.engine.songName;
+                        return;
+                    }
+                    self.askName ("Lied speichern unter", "Name des Liedes:", self.engine.songName,
+                                  [safe] (String n)
+                                  {
+                                      if (safe == nullptr) return;
+                                      auto err = safe->engine.saveSongAs (n);
+                                      if (err.isNotEmpty()) safe->showError (err);
+                                      else { safe->engine.saveSetup(); safe->status = "Lied gespeichert: " + n; }
+                                  });
+                }
+                else if (r == 4)
+                {
+                    Engine::getSongsDir().createDirectory();
+                    Engine::getSongsDir().revealToUser();
+                }
+                else if (r >= 100 && r - 100 < songs.size())
+                {
+                    self.prepareSwitch();
+                    auto err = self.engine.loadSong (songs[r - 100]);
+                    if (err.isNotEmpty()) self.showError (err);
+                    self.afterSwitch ("Lied geladen: " + self.engine.songName);
+                }
+            });
+    }
+
+    void showTemplateMenu()
+    {
+        if (engine.recording.load()) return;
+        auto tpl = Engine::listTemplates();
+        PopupMenu m, apply, newFrom, del;
+        for (int i = 0; i < tpl.size(); ++i)
+        {
+            const String n = tpl[i].getFileNameWithoutExtension();
+            apply.addItem (100 + i, n);
+            newFrom.addItem (300 + i, n);
+            del.addItem (500 + i, n);
+        }
+        if (tpl.isEmpty()) { apply.addItem (99, "(noch keine Vorlagen)", false); newFrom.addItem (98, "(noch keine Vorlagen)", false); }
+
+        m.addItem (1, "Aktuelle Spuren als Vorlage speichern...");
+        m.addSeparator();
+        m.addSubMenu ("Neues Lied aus Vorlage", newFrom);
+        m.addSubMenu ("Vorlage auf dieses Lied anwenden (Aufnahmen bleiben)", apply);
+        m.addSeparator();
+        m.addSubMenu ("Vorlage loeschen", del, ! tpl.isEmpty());
+        m.addItem (2, "Vorlagen-Ordner zeigen");
+
+        m.showMenuAsync (PopupMenu::Options().withTargetComponent (&saveBtn),
+            [safe = SafePointer<MainComponent> (this), tpl] (int r)
+            {
+                if (safe == nullptr || r == 0) return;
+                auto& self = *safe;
+                if (r == 1)
+                {
+                    self.askName ("Vorlage speichern",
+                                  "Gespeichert werden Spurnamen, Eingaenge, Plugins mit Einstellungen, Lautstaerke, Pan und Metronom - keine Aufnahmen.",
+                                  "Band-Setup", [safe] (String n)
+                                  {
+                                      if (safe == nullptr) return;
+                                      auto err = safe->engine.saveTemplate (n);
+                                      if (err.isNotEmpty()) safe->showError (err); else safe->status = "Vorlage gespeichert: " + n;
+                                  });
+                }
+                else if (r == 2)
+                {
+                    Engine::getTemplatesDir().createDirectory();
+                    Engine::getTemplatesDir().revealToUser();
+                }
+                else if (r >= 300 && r < 500 && r - 300 < tpl.size())
+                {
+                    const File f = tpl[r - 300];
+                    self.askName ("Neues Lied aus Vorlage", "Name fuer das neue Lied:",
+                                  "Lied " + Time::getCurrentTime().formatted ("%d.%m. %H-%M"),
+                                  [safe, f] (String n)
+                                  {
+                                      if (safe == nullptr) return;
+                                      safe->prepareSwitch();
+                                      safe->engine.newSong (n);
+                                      auto err = safe->engine.applyTemplate (f, false);
+                                      if (err.isNotEmpty()) safe->showError (err);
+                                      safe->engine.writeSongFile();
+                                      safe->afterSwitch ("Neues Lied \"" + n + "\" aus Vorlage " + f.getFileNameWithoutExtension());
+                                  });
+                }
+                else if (r >= 100 && r < 300 && r - 100 < tpl.size())
+                {
+                    self.prepareSwitch();
+                    auto err = self.engine.applyTemplate (tpl[r - 100], true);
+                    if (err.isNotEmpty()) self.showError (err);
+                    self.afterSwitch ("Vorlage angewendet: " + tpl[r - 100].getFileNameWithoutExtension());
+                }
+                else if (r >= 500 && r - 500 < tpl.size())
+                {
+                    const File f = tpl[r - 500];
+                    auto opts = MessageBoxOptions::makeOptionsOkCancel (MessageBoxIconType::QuestionIcon, "Vorlage loeschen",
+                        "Vorlage \"" + f.getFileNameWithoutExtension() + "\" in den Papierkorb legen?", "Loeschen", "Abbrechen");
+                    AlertWindow::showAsync (opts, [safe, f] (int res)
+                    {
+                        if (safe == nullptr || res != 1) return;
+                        f.moveToTrash();
+                        safe->status = "Vorlage geloescht: " + f.getFileNameWithoutExtension();
+                    });
+                }
+            });
     }
 
     void showAudioSettings()
@@ -1314,6 +1499,7 @@ private:
                stopBtn { IconButton::stop }, recBtn { IconButton::rec }, fwdBtn { IconButton::fwd };
     ComboBox themeBox;
     ToggleButton ecoBtn;
+    Label songLabel;
     TextButton audioBtn, midiBtn, pluginsBtn, lessBtn, moreBtn, zoomOutBtn, zoomInBtn, newSessionBtn, exportBtn, saveBtn;
     TextButton metOnBtn, tapBtn, punchBtn, setInBtn, setOutBtn;
     ComboBox preRollBox;
@@ -1337,7 +1523,7 @@ class DTMHosterApp : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "DTM Hoster"; }
-    const String getApplicationVersion() override { return "0.4.0"; }
+    const String getApplicationVersion() override { return "0.5.0"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
