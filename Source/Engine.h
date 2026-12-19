@@ -51,6 +51,7 @@ struct Track
     File takeFile, dryFile, recWetFile;
     std::atomic<bool> punchRec { false };
     AudioBuffer<float> takeWork;
+    MidiBuffer midiWork;
     int64 takeStart = 0;
     std::atomic<bool> hasTake { false };
     uint32 colourArgb = 0;                 // 0 = Standardfarbe
@@ -141,6 +142,7 @@ public:
 
     // Oberflaeche (wird mit dem Setup gespeichert)
     int uiTheme = 0;
+    String uiCustomTheme;
     bool uiEco = false;
 
     File sessionDir;
@@ -177,6 +179,7 @@ public:
         const int maxBlock = jmax (blockSize, 4096);
 
         master.setSize (2, maxBlock);
+        liveMidi.ensureSize (8192);
         midiCollector.reset (sampleRate);
 
         for (auto* t : tracks)
@@ -184,6 +187,7 @@ public:
             const SpinLock::ScopedLockType sl (t->lock);
             t->work.setSize (jmax (2, t->pluginChannels), maxBlock, false, true, true);
             t->takeWork.setSize (2, maxBlock, false, true, true);
+            t->midiWork.ensureSize (8192);
             if (t->plugin != nullptr)
                 t->plugin->prepareToPlay (sampleRate, maxBlock);
             if (t->takeSource != nullptr)
@@ -206,7 +210,7 @@ public:
 
         master.clear (0, n);
 
-        MidiBuffer liveMidi;
+        liveMidi.clear();
         midiCollector.removeNextBlockOfMessages (liveMidi, n);
 
         const bool isPlaying = playing.load();
@@ -267,9 +271,9 @@ public:
 
                 if (t.plugin != nullptr)
                 {
-                    MidiBuffer m;
-                    if (t.midiOn.load()) m = liveMidi;
-                    t.plugin->processBlock (buf, m);
+                    t.midiWork.clear();
+                    if (t.midiOn.load()) t.midiWork.addEvents (liveMidi, 0, n, 0);
+                    t.plugin->processBlock (buf, t.midiWork);
                 }
                 else if (t.instrument.load())
                 {
@@ -1201,6 +1205,7 @@ public:
         root->setAttribute ("session", sessionDir.getFullPathName());
         root->setAttribute ("song", songName);
         root->setAttribute ("theme", uiTheme);
+        root->setAttribute ("customTheme", uiCustomTheme);
         root->setAttribute ("eco", uiEco);
 
         // Lied-Ordner immer mit aktualisieren
@@ -1220,7 +1225,8 @@ public:
 
     void applySetup (const XmlElement& root)
     {
-        uiTheme = jlimit (0, 2, root.getIntAttribute ("theme", 0));
+        uiTheme = jlimit (0, 7, root.getIntAttribute ("theme", 0));
+        uiCustomTheme = root.getStringAttribute ("customTheme");
         uiEco = root.getBoolAttribute ("eco", false);
         const String s = root.getStringAttribute ("session");
         if (s.isNotEmpty()) sessionDir = File (s);
@@ -1232,6 +1238,7 @@ private:
     TimeSliceThread diskThread { "DTM Disk" };
     TimeSliceThread writerThread { "DTM Writer" };
     AudioBuffer<float> master;
+    MidiBuffer liveMidi;
     bool deviceRunning = false;
 
     // Klick-Synthese (nur Audio-Thread)

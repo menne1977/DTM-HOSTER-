@@ -74,3 +74,10 @@ mit scharfer Spur (Rec an der Spur, ohne oben Rec) hoerst du sie live.
 - Eigene Farbe je Spur: Klick auf die Spurnummer oder Rechtsklick auf die Welle -> Spurfarbe. Wird im Lied und in Vorlagen gespeichert.
 - Absturzschutz: alle 60 s automatisches Sichern; laufende Aufnahmen werden nach einem Absturz beim naechsten Start repariert und wieder in die Spur geladen.
 - App-Icon "DTM DAW".
+
+## Version 0.7
+- Latenz-Anzeige korrigiert: Puffer mit ms und Gesamt-Latenz rein+raus (vorher wurde der Puffer doppelt gezaehlt).
+- Audio-Einstellungen werden sofort gespeichert.
+- MIDI ohne Speicher-Anforderung im Audio-Thread (weniger Knackser).
+- Wellen werden als Bild zwischengespeichert: deutlich weniger CPU fuer die Anzeige.
+- 7 Designs (Studio-Mischpult, Modern flach, Pro-DAW, Nachtblau, Hell, Metal Rot, Retro LCD) und "Eigenes Design bearbeiten..." mit Farbwaehler fuer alle Farben, Ecken-Rundung und Verlauf.

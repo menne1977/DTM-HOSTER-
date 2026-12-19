@@ -13,18 +13,67 @@ struct Theme
     bool trackColours;
 };
 
+static constexpr int kNumPresets = 7;
+static constexpr int kCustomTheme = 7;
+
 static Theme makeTheme (int i)
 {
     auto c = [] (uint32 v) { return Colour (v); };
-    if (i == 1)
-        return { "Modern flach", c (0xff0c0d12), c (0xff14161d), c (0xff1b1e28), c (0xff262a38), c (0xffe8eaf2), c (0xff7d8397),
-                 c (0xff6c8cff), c (0xffff5d7a), c (0xff3ddc97), c (0xff222637), c (0xff2c3148), c (0xff0f1118), c (0xff6c8cff), 9.0f, false, true };
-    if (i == 2)
-        return { "Pro-DAW", c (0xff2a2c30), c (0xff34373c), c (0xff3d4046), c (0xff4a4e55), c (0xffe6e8eb), c (0xff9aa0a8),
-                 c (0xff3b9cff), c (0xffff4d4d), c (0xff5ad17a), c (0xff4a4e55), c (0xff555a62), c (0xff25272b), c (0xff5db3ff), 3.0f, false, false };
+    switch (i)
+    {
+        case 1: return { "Modern flach", c (0xff0c0d12), c (0xff14161d), c (0xff1b1e28), c (0xff262a38), c (0xffe8eaf2), c (0xff7d8397),
+                         c (0xff6c8cff), c (0xffff5d7a), c (0xff3ddc97), c (0xff222637), c (0xff2c3148), c (0xff0f1118), c (0xff6c8cff), 9.0f, false, true };
+        case 2: return { "Pro-DAW", c (0xff2a2c30), c (0xff34373c), c (0xff3d4046), c (0xff4a4e55), c (0xffe6e8eb), c (0xff9aa0a8),
+                         c (0xff3b9cff), c (0xffff4d4d), c (0xff5ad17a), c (0xff4a4e55), c (0xff555a62), c (0xff25272b), c (0xff5db3ff), 3.0f, false, false };
+        case 3: return { "Nachtblau", c (0xff0b1220), c (0xff121b2e), c (0xff18243c), c (0xff26375a), c (0xffdbe6ff), c (0xff7f93b8),
+                         c (0xff4fc3ff), c (0xffff5470), c (0xff47e0a1), c (0xff1c2a46), c (0xff253857), c (0xff08101c), c (0xff4fc3ff), 8.0f, false, true };
+        case 4: return { "Hell", c (0xffeceef1), c (0xfffafbfc), c (0xffe2e5ea), c (0xffc9ced6), c (0xff1d2128), c (0xff6b7280),
+                         c (0xff2563eb), c (0xffdc2626), c (0xff16a34a), c (0xffffffff), c (0xfff1f3f6), c (0xfff5f6f8), c (0xff2563eb), 6.0f, false, true };
+        case 5: return { "Metal Rot", c (0xff0d0b0b), c (0xff171313), c (0xff211a1a), c (0xff3a2626), c (0xffeee0e0), c (0xff9a8080),
+                         c (0xffd61f2c), c (0xffff3b3b), c (0xffd9d9d9), c (0xff2a1d1d), c (0xff3a2525), c (0xff090707), c (0xffd61f2c), 2.0f, true, false };
+        case 6: return { "Retro LCD", c (0xff1b2217), c (0xff222b1d), c (0xff2a3523), c (0xff3f4e32), c (0xffc8f0a0), c (0xff7d9a62),
+                         c (0xffa8ff60), c (0xffff7b4a), c (0xffa8ff60), c (0xff2c3826), c (0xff36452e), c (0xff10160d), c (0xffa8ff60), 4.0f, true, false };
+        default: break;
+    }
     return { "Studio-Mischpult", c (0xff1a1613), c (0xff26201b), c (0xff312922), c (0xff443a30), c (0xffeadfce), c (0xff9a8b78),
              c (0xffffb02e), c (0xffe8542a), c (0xff7bc96f), c (0xff4a3f34), c (0xff58493b), c (0xff14110e), c (0xffffb02e), 6.0f, true, false };
 }
+
+struct ColourSlot { const char* label; Colour Theme::* member; };
+static const ColourSlot kSlots[] = {
+    { "Hintergrund", &Theme::bg }, { "Flaechen", &Theme::panel }, { "Flaechen 2", &Theme::panel2 }, { "Linien / Rahmen", &Theme::line },
+    { "Text", &Theme::text }, { "Text schwach", &Theme::dim }, { "Akzent (Zeit, Regler)", &Theme::accent },
+    { "Aufnahme / Eins", &Theme::accent2 }, { "Play / Schlag", &Theme::ok }, { "Knoepfe", &Theme::btn },
+    { "Knoepfe hell", &Theme::btnHi }, { "Spur-Hintergrund", &Theme::lane } };
+
+static String themeToString (const Theme& t)
+{
+    StringArray parts;
+    for (auto& sl : kSlots) parts.add (String (sl.label).retainCharacters ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+                                       + "=" + (t.*(sl.member)).toString());
+    parts.add ("radius=" + String (t.radius, 1));
+    parts.add ("gradient=" + String ((int) t.gradient));
+    return parts.joinIntoString (";");
+}
+
+static Theme themeFromString (const String& s, const Theme& base)
+{
+    Theme t = base;
+    t.name = "Eigenes Design";
+    for (auto& p : StringArray::fromTokens (s, ";", ""))
+    {
+        const String k = p.upToFirstOccurrenceOf ("=", false, false), v = p.fromFirstOccurrenceOf ("=", false, false);
+        for (auto& sl : kSlots)
+            if (k == String (sl.label).retainCharacters ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"))
+                t.*(sl.member) = Colour::fromString (v);
+        if (k == "radius")   t.radius = jlimit (0.0f, 16.0f, v.getFloatValue());
+        if (k == "gradient") t.gradient = v.getIntValue() != 0;
+    }
+    t.wave = t.accent;
+    return t;
+}
+
+static Theme& customTheme() { static Theme t = [] { auto x = makeTheme (0); x.name = "Eigenes Design"; return x; }(); return t; }
 
 static Theme& theme() { static Theme t = makeTheme (0); return t; }
 static int& themeIndex() { static int i = 0; return i; }
@@ -135,8 +184,8 @@ static DTMLookAndFeel& dtmLaf() { static DTMLookAndFeel l; return l; }
 
 static void setTheme (int i)
 {
-    themeIndex() = jlimit (0, 2, i);
-    theme() = makeTheme (themeIndex());
+    themeIndex() = jlimit (0, kCustomTheme, i);
+    theme() = themeIndex() == kCustomTheme ? customTheme() : makeTheme (themeIndex());
     dtmLaf().apply (theme());
 }
 
@@ -172,6 +221,125 @@ public:
     }
 private:
     Kind kind;
+};
+
+
+//==============================================================================
+// Farb-Editor fuer das eigene Design
+class LiveColourSelector : public ColourSelector, private ChangeListener
+{
+public:
+    LiveColourSelector() : ColourSelector (ColourSelector::showColourAtTop | ColourSelector::showSliders
+                                           | ColourSelector::showColourspace | ColourSelector::editableColour)
+    { addChangeListener (this); }
+    ~LiveColourSelector() override { removeChangeListener (this); }
+    std::function<void (Colour)> onColour;
+private:
+    void changeListenerCallback (ChangeBroadcaster*) override { if (onColour) onColour (getCurrentColour()); }
+};
+
+class ThemeEditor : public Component
+{
+public:
+    explicit ThemeEditor (std::function<void()> onChangedFn) : onChanged (std::move (onChangedFn))
+    {
+        addAndMakeVisible (info);
+        info.setText ("Farbfeld anklicken und Farbe waehlen - die Oberflaeche aendert sich sofort.", dontSendNotification);
+        for (int i = 0; i < (int) numElementsInArray (kSlots); ++i)
+        {
+            auto* l = labels.add (new Label ({}, kSlots[i].label));
+            addAndMakeVisible (l);
+            auto* b = swatches.add (new TextButton());
+            addAndMakeVisible (b);
+            b->onClick = [this, i] { pick (i); };
+        }
+        addAndMakeVisible (baseBox);
+        baseBox.setTextWhenNothingSelected ("Startpunkt: Design uebernehmen...");
+        for (int i = 0; i < kNumPresets; ++i) baseBox.addItem ("Uebernehmen: " + makeTheme (i).name, i + 1);
+        baseBox.onChange = [this]
+        {
+            const int i = baseBox.getSelectedId() - 1;
+            if (i < 0) return;
+            customTheme() = makeTheme (i);
+            customTheme().name = "Eigenes Design";
+            baseBox.setSelectedId (0, dontSendNotification);
+            notifyChanged();
+        };
+        addAndMakeVisible (radiusLabel);
+        radiusLabel.setText ("Ecken-Rundung", dontSendNotification);
+        addAndMakeVisible (radius);
+        radius.setRange (0.0, 16.0, 1.0);
+        radius.setTextBoxStyle (Slider::TextBoxRight, false, 40, 20);
+        radius.setDoubleClickReturnValue (true, 6.0);
+        radius.onValueChange = [this] { customTheme().radius = (float) radius.getValue(); notifyChanged(); };
+        addAndMakeVisible (gradient);
+        gradient.setButtonText ("Knoepfe mit Verlauf (Hardware-Look)");
+        gradient.onClick = [this] { customTheme().gradient = gradient.getToggleState(); notifyChanged(); };
+        refresh();
+        setSize (440, 110 + (int) numElementsInArray (kSlots) * 30 + 80);
+    }
+
+    void refresh()
+    {
+        for (int i = 0; i < swatches.size(); ++i)
+        {
+            const Colour c = customTheme().*(kSlots[i].member);
+            swatches[i]->setColour (TextButton::buttonColourId, c);
+            swatches[i]->setButtonText (c.toDisplayString (false));
+            swatches[i]->setColour (TextButton::textColourOffId, c.getPerceivedBrightness() > 0.55f ? Colours::black : Colours::white);
+        }
+        radius.setValue (customTheme().radius, dontSendNotification);
+        gradient.setToggleState (customTheme().gradient, dontSendNotification);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (12);
+        info.setBounds (r.removeFromTop (24)); r.removeFromTop (6);
+        baseBox.setBounds (r.removeFromTop (28)); r.removeFromTop (10);
+        for (int i = 0; i < swatches.size(); ++i)
+        {
+            auto row = r.removeFromTop (30);
+            labels[i]->setBounds (row.removeFromLeft (180));
+            swatches[i]->setBounds (row.reduced (0, 3));
+        }
+        r.removeFromTop (8);
+        auto row = r.removeFromTop (28);
+        radiusLabel.setBounds (row.removeFromLeft (180));
+        radius.setBounds (row);
+        r.removeFromTop (6);
+        gradient.setBounds (r.removeFromTop (26));
+    }
+
+private:
+    void notifyChanged()
+    {
+        customTheme().wave = customTheme().accent;
+        refresh();
+        if (onChanged) onChanged();
+    }
+
+    void pick (int i)
+    {
+        auto cs = std::make_unique<LiveColourSelector>();
+        cs->setCurrentColour (customTheme().*(kSlots[i].member), dontSendNotification);
+        cs->setSize (300, 320);
+        cs->onColour = [safe = SafePointer<ThemeEditor> (this), i] (Colour c)
+        {
+            if (safe == nullptr) return;
+            customTheme().*(kSlots[i].member) = c;
+            safe->notifyChanged();
+        };
+        CallOutBox::launchAsynchronously (std::move (cs), swatches[i]->getScreenBounds(), nullptr);
+    }
+
+    std::function<void()> onChanged;
+    Label info, radiusLabel;
+    OwnedArray<Label> labels;
+    OwnedArray<TextButton> swatches;
+    ComboBox baseBox;
+    Slider radius;
+    ToggleButton gradient;
 };
 
 //==============================================================================
@@ -232,7 +400,43 @@ public:
 
     std::function<void()> onRightClick;
 
+    // Welle wird als Bild zwischengespeichert und nur neu gezeichnet, wenn sich etwas aendert
     void paint (Graphics& g) override
+    {
+        const int w = getWidth(), h = getHeight();
+        if (w <= 0 || h <= 0) return;
+        const float sc = (float) g.getInternalContext().getPhysicalPixelScaleFactor();
+        const bool recNow = engine.recording.load() && track.arm.load();
+        const String key = String (w) + "/" + String (h) + "/" + String (sc) + "/" + String (view.start, 6) + "/" + String (view.pps, 4)
+            + "/" + String (track.peakStart.load()) + "/" + String (track.peakEnd.load()) + "/" + String ((int) recNow)
+            + "/" + String::toHexString ((int) trackColour (track, idx).getARGB()) + "/" + String::toHexString ((int) theme().lane.getARGB())
+            + "/" + String::toHexString ((int) theme().accent2.getARGB()) + "/" + String (theme().radius)
+            + "/" + String ((int) engine.punchOn.load()) + "/" + String (engine.punchIn.load()) + "/" + String (engine.punchOut.load())
+            + "/" + String ((int) engine.metOn.load()) + "/" + String (engine.bpm.load()) + "/" + String (engine.beatsPerBar.load())
+            + "/" + String (contentVersion);
+        if (key != cacheKey || cache.isNull())
+        {
+            cacheKey = key;
+            cache = Image (Image::ARGB, jmax (1, roundToInt (w * sc)), jmax (1, roundToInt (h * sc)), true);
+            Graphics ig (cache);
+            ig.addTransform (AffineTransform::scale (sc));
+            renderContent (ig);
+        }
+        g.drawImage (cache, getLocalBounds().toFloat());
+
+        // Abspielposition
+        const double sr = engine.sampleRate > 0 ? engine.sampleRate : 44100.0;
+        const float px = (float) (((double) engine.position.load() / sr - view.start) * view.pps);
+        if (px >= 0 && px <= w)
+        {
+            g.setColour (theme().text.withAlpha (0.9f));
+            g.fillRect (px, 0.0f, 1.5f, (float) h);
+        }
+    }
+
+    void invalidate() { ++contentVersion; repaint(); }
+
+    void renderContent (Graphics& g)
     {
         const int w = getWidth(), h = getHeight();
         const Colour colour = trackColour (track, idx);
@@ -287,17 +491,8 @@ public:
                 float m = 0.0f;
                 for (int b = b0; b < b1; ++b) m = jmax (m, track.peaks[(size_t) b]);
                 const float hh = jmin (1.0f, m) * (h * 0.5f - 2.0f);
-                g.drawVerticalLine (x, mid - hh, mid + hh + 1.0f);
+                g.fillRect ((float) x, mid - hh, 1.0f, hh * 2.0f + 1.0f);
             }
-        }
-
-        // Abspielposition
-        const double ph = (double) engine.position.load() / sr;
-        const float px = (float) ((ph - view.start) * view.pps);
-        if (px >= 0 && px <= w)
-        {
-            g.setColour (Colours::white.withAlpha (0.85f));
-            g.fillRect (px, 0.0f, 1.5f, (float) h);
         }
     }
 
@@ -320,6 +515,9 @@ private:
     View& view;
     int idx;
     std::function<void (int64)> seekFn;
+    Image cache;
+    String cacheKey;
+    int contentVersion = 0;
 };
 
 //==============================================================================
@@ -375,7 +573,7 @@ public:
         const float px = (float) (kLaneX + ((double) engine.position.load() / sr - view.start) * view.pps);
         if (px >= kLaneX && px <= getWidth())
         {
-            g.setColour (Colours::white);
+            g.setColour (theme().text);
             g.fillRect (px, 0.0f, 1.5f, (float) getHeight());
         }
     }
@@ -679,6 +877,7 @@ public:
         nameLabel.setColour (Label::textColourId, theme().text);
         takeLabel.setColour (Label::textColourId, theme().dim);
         armBtn.setColour (TextButton::buttonOnColourId, theme().accent2);
+        lane.invalidate();
         repaint();
     }
 
@@ -849,11 +1048,19 @@ public:
 
         // Design + Sparmodus
         addAndMakeVisible (themeBox);
-        themeBox.addItem ("Design: Studio-Mischpult", 1);
-        themeBox.addItem ("Design: Modern flach", 2);
-        themeBox.addItem ("Design: Pro-DAW", 3);
+        for (int i = 0; i < kNumPresets; ++i) themeBox.addItem ("Design: " + makeTheme (i).name, i + 1);
+        themeBox.addItem ("Design: Eigenes", kCustomTheme + 1);
+        themeBox.addSeparator();
+        themeBox.addItem ("Eigenes Design bearbeiten...", 100);
+        if (engine.uiCustomTheme.isNotEmpty()) customTheme() = themeFromString (engine.uiCustomTheme, makeTheme (0));
         themeBox.setSelectedId (engine.uiTheme + 1, dontSendNotification);
-        themeBox.onChange = [this] { engine.uiTheme = themeBox.getSelectedId() - 1; applyTheme(); };
+        themeBox.onChange = [this]
+        {
+            const int id = themeBox.getSelectedId();
+            if (id == 100) { openThemeEditor(); return; }
+            engine.uiTheme = id - 1;
+            applyTheme();
+        };
         addAndMakeVisible (ecoBtn);
         ecoBtn.setButtonText ("Sparmodus");
         ecoBtn.setToggleState (engine.uiEco, dontSendNotification);
@@ -996,6 +1203,36 @@ public:
     }
 
     void paint (Graphics& g) override { g.fillAll (theme().bg); }
+
+    void openThemeEditor()
+    {
+        // Startpunkt = aktuelles Design
+        if (engine.uiTheme != kCustomTheme)
+        {
+            customTheme() = theme();
+            customTheme().name = "Eigenes Design";
+        }
+        engine.uiTheme = kCustomTheme;
+        themeBox.setSelectedId (kCustomTheme + 1, dontSendNotification);
+        customChanged();
+
+        if (themeWindow != nullptr) { themeWindow->toFront (true); return; }
+        DialogWindow::LaunchOptions o;
+        o.content.setOwned (new ThemeEditor ([safe = SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->customChanged(); }));
+        o.dialogTitle = "Eigenes Design";
+        o.componentToCentreAround = this;
+        o.dialogBackgroundColour = theme().panel;
+        o.useNativeTitleBar = true;
+        o.resizable = false;
+        themeWindow = o.launchAsync();
+    }
+
+    void customChanged()
+    {
+        engine.uiTheme = kCustomTheme;
+        engine.uiCustomTheme = themeToString (customTheme());
+        applyTheme();
+    }
 
     void applyTheme()
     {
@@ -1180,9 +1417,11 @@ private:
             if (auto* dev = engine.deviceManager.getCurrentAudioDevice())
             {
                 const int bs = dev->getCurrentBufferSizeSamples();
-                const double ms = 1000.0 * (bs + dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples()) / dev->getCurrentSampleRate();
-                info = dev->getName() + " | " + String ((int) dev->getCurrentSampleRate()) + " Hz | Puffer " + String (bs)
-                       + " | Latenz ca. " + String (ms, 1) + " ms | CPU "
+                const double sr = dev->getCurrentSampleRate();
+                const double bufMs = 1000.0 * bs / sr;
+                const double rtMs = 1000.0 * (dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples()) / sr;
+                info = dev->getName() + " | " + String ((int) sr) + " Hz | Puffer " + String (bs) + " (" + String (bufMs, 1) + " ms)"
+                       + " | Gesamt rein+raus ca. " + String (rtMs, 1) + " ms | CPU "
                        + String (roundToInt (engine.deviceManager.getCpuUsage() * 100.0)) + " %";
             }
             else info = "Kein Audio-Geraet - Audio-Einstellungen oeffnen";
@@ -1194,6 +1433,14 @@ private:
     {
         if (src == &engine.knownPlugins) { engine.savePluginList(); return; }
         refreshDevices();
+        // Audio-Einstellungen (Interface, Puffer) sofort sichern
+        if (auto st = engine.deviceManager.createStateXml())
+            if (auto setup = engine.readSetup())
+            {
+                if (auto* old = setup->getChildByName ("DEVICESETUP")) setup->removeChildElement (old, true);
+                setup->addChildElement (st.release());
+                setup->writeTo (Engine::getSetupFile());
+            }
     }
 
     void refreshDevices()
@@ -1587,6 +1834,7 @@ private:
     IconButton toStartBtn { IconButton::toStart }, backBtn { IconButton::back }, playBtn { IconButton::play },
                stopBtn { IconButton::stop }, recBtn { IconButton::rec }, fwdBtn { IconButton::fwd };
     ComboBox themeBox;
+    Component::SafePointer<DialogWindow> themeWindow;
     ToggleButton ecoBtn;
     Label songLabel;
     String recoveryMessage;
@@ -1614,7 +1862,7 @@ class DTMHosterApp : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "DTM Hoster"; }
-    const String getApplicationVersion() override { return "0.6.0"; }
+    const String getApplicationVersion() override { return "0.7.0"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
