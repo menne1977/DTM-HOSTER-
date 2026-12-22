@@ -92,3 +92,11 @@ mit scharfer Spur (Rec an der Spur, ohne oben Rec) hoerst du sie live.
 - Warnung, wenn Eingang und Ausgang verschiedene Geraete sind (macOS rechnet dann einen Zwischen-Puffer: viel CPU und Latenz).
 - Das im Audio-Fenster gewaehlte Interface bleibt gespeichert. Fehlt es beim Start (z. B. USB ab), nimmt die App es automatisch wieder, sobald es da ist.
 - Pegel- und Metronom-Anzeige werden nur neu gezeichnet, wenn sich etwas aendert.
+
+## Version 0.10: Plugins ruhen ohne Signal
+- Ein Plugin wird nicht gerechnet, wenn kein Signal anliegt und sein Ausgang still ist (nach 5 s, bei MIDI/Instrument nach 30 s).
+  Es wacht im selben Audio-Block wieder auf. Wach bleibt es bei offenem Plugin-Fenster und waehrend der Aufnahme.
+  Pro Spur abschaltbar: Rechtsklick auf die Welle -> "Plugin ohne Signal ruhen lassen".
+- Rechts neben dem Pegel steht die Last des Plugins jeder Spur bzw. "ruht".
+- Plugins bekommen die echte Puffergroesse statt fest 4096 (spart CPU bei Plugins mit Faltung).
+- Pan zeigt "Mitte" statt "0.00".

@@ -33,6 +33,13 @@ struct Track
     std::vector<float> peaks;
     std::atomic<int> peakStart { 0 }, peakEnd { 0 };
 
+    // --- Plugin-Ruhe: ohne Signal wird das Plugin nicht gerechnet ---
+    std::atomic<bool>  maySleep { true };          // pro Spur abschaltbar (Rechtsklick)
+    std::atomic<bool>  editorOpen { false };       // offenes Fenster haelt das Plugin wach
+    std::atomic<bool>  asleep { false };
+    std::atomic<float> cpuLoad { 0.0f };           // Anteil dieses Plugins an der Block-Zeit (0..1)
+    int64 silentSamples = 0;                       // nur Audio-Thread
+
     // --- Anzeige ---
     std::atomic<float> levelL { 0.0f }, levelR { 0.0f };
 
@@ -180,7 +187,8 @@ public:
     {
         sampleRate = device->getCurrentSampleRate();
         blockSize = device->getCurrentBufferSizeSamples();
-        const int maxBlock = jmax (blockSize, 4096);
+        const int maxBlock = jmax (blockSize, 4096);   // nur eigene Puffer
+        preparedBlock = blockSize;                     // Plugins bekommen die echte Puffergroesse
 
         master.setSize (2, maxBlock);
         liveMidi.ensureSize (8192);
@@ -193,7 +201,7 @@ public:
             t->takeWork.setSize (2, maxBlock, false, true, true);
             t->midiWork.ensureSize (8192);
             if (t->plugin != nullptr)
-                t->plugin->prepareToPlay (sampleRate, maxBlock);
+                t->plugin->prepareToPlay (sampleRate, blockSize);
             if (t->takeSource != nullptr)
                 t->takeSource->prepareToPlay (maxBlock, sampleRate);
         }
@@ -208,8 +216,26 @@ public:
     {
         ScopedNoDenormals noDenormals;    // wichtig auf Intel-CPUs: sehr kleine Zahlen bremsen sonst stark
         for (int c = 0; c < numOut; ++c)
-            FloatVectorOperations::clear (out[c], n);
+            if (out[c] != nullptr) FloatVectorOperations::clear (out[c], n);
 
+        // Plugins sind auf preparedBlock vorbereitet: groessere Bloecke in Stuecken rechnen
+        const int maxN = preparedBlock.load();
+        if (maxN <= 0) return;
+        if (n <= maxN) { processChunk (in, numIn, out, numOut, n); return; }
+
+        const float* ci[kMaxIo] = {};
+        float* co[kMaxIo] = {};
+        const int ni = jmin (numIn, kMaxIo), no = jmin (numOut, kMaxIo);
+        for (int off = 0; off < n; off += maxN)
+        {
+            for (int c = 0; c < ni; ++c) ci[c] = in[c]  != nullptr ? in[c]  + off : nullptr;
+            for (int c = 0; c < no; ++c) co[c] = out[c] != nullptr ? out[c] + off : nullptr;
+            processChunk (ci, ni, co, no, jmin (maxN, n - off));
+        }
+    }
+
+    void processChunk (const float* const* in, int numIn, float* const* out, int numOut, int n)
+    {
         if (n > master.getNumSamples())
             return;
 
@@ -278,12 +304,43 @@ public:
                 {
                     t.midiWork.clear();
                     if (t.midiOn.load()) t.midiWork.addEvents (liveMidi, 0, n, 0);
-                    t.plugin->processBlock (buf, t.midiWork);
+
+                    // Ruhe: Eingang still, kein MIDI, Fenster zu, keine Aufnahme UND Ausgang schon laenger still
+                    const float quiet = 1.0e-4f;    // -80 dB
+                    const bool idle = t.maySleep.load() && ! t.editorOpen.load() && ! (isRec && armed)
+                                      && t.midiWork.isEmpty() && (! haveIn || buf.getMagnitude (0, n) < quiet);
+                    if (! idle) t.silentSamples = 0;
+                    const bool usesMidi = t.midiOn.load() || t.instrument.load();
+                    const int64 hold = (int64) ((usesMidi ? 30.0 : 5.0) * sampleRate);
+
+                    if (idle && t.silentSamples >= hold)
+                    {
+                        buf.clear();
+                        t.asleep = true;
+                        t.cpuLoad = 0.0f;
+                    }
+                    else
+                    {
+                        t.asleep = false;
+                        const auto t0 = Time::getHighResolutionTicks();
+                        t.plugin->processBlock (buf, t.midiWork);
+                        const double used = Time::highResolutionTicksToSeconds (Time::getHighResolutionTicks() - t0);
+                        const float now = (float) (used * sampleRate / n);
+                        t.cpuLoad = t.cpuLoad.load() + (now - t.cpuLoad.load()) * 0.02f;
+                        if (idle && buf.getMagnitude (0, n) < quiet) t.silentSamples += n;
+                        else                                         t.silentSamples = 0;
+                    }
                 }
                 else if (t.instrument.load())
                 {
                     buf.clear();
                 }
+            }
+
+            else
+            {
+                t.silentSamples = 0;
+                t.cpuLoad = 0.0f;       // Aufnahme laeuft ab, Plugin wird nicht gerechnet
             }
 
             if (playTake)
@@ -741,7 +798,7 @@ public:
         const bool haveState = state != nullptr;
         if (haveState) stateCopy = *state;
 
-        formatManager.createPluginInstanceAsync (desc, sampleRate, jmax (blockSize, 4096),
+        formatManager.createPluginInstanceAsync (desc, sampleRate, blockSize,
             [this, trackIndex, desc, done, stateCopy, haveState] (std::unique_ptr<AudioPluginInstance> inst, const String& error)
             {
                 if (inst == nullptr) { if (done) done (error); return; }
@@ -757,10 +814,10 @@ public:
                     inst->enableAllBuses();
 
                 inst->setPlayConfigDetails (inst->getTotalNumInputChannels(), inst->getTotalNumOutputChannels(),
-                                            sampleRate, jmax (blockSize, 4096));
+                                            sampleRate, blockSize);
                 if (haveState && stateCopy.getSize() > 0)
                     inst->setStateInformation (stateCopy.getData(), (int) stateCopy.getSize());
-                inst->prepareToPlay (sampleRate, jmax (blockSize, 4096));
+                inst->prepareToPlay (sampleRate, blockSize);
 
                 auto& t = *tracks[trackIndex];
                 std::unique_ptr<AudioPluginInstance> old;
@@ -771,6 +828,8 @@ public:
                     t.pluginChannels = ch;
                     old = std::move (t.plugin);
                     t.plugin = std::move (inst);
+                    t.silentSamples = 0;
+                    t.asleep = false;
                     t.pluginDesc = desc;
                 }
                 if (done) done ({});
@@ -943,6 +1002,7 @@ public:
             e->setAttribute ("midi", t.midiOn.load());
             e->setAttribute ("solo", t.solo.load());
             e->setAttribute ("pan", (double) t.pan.load());
+            e->setAttribute ("maySleep", t.maySleep.load());
             if (t.colourArgb != 0) e->setAttribute ("colour", String::toHexString ((int) t.colourArgb));
             if (includeTakes && t.hasTake.load())
             {
@@ -1003,6 +1063,7 @@ public:
             t.solo = e->getBoolAttribute ("solo");
             t.pan = (float) e->getDoubleAttribute ("pan", 0.0);
             t.colourArgb = e->hasAttribute ("colour") ? (uint32) e->getStringAttribute ("colour").getHexValue64() : 0u;
+            t.maySleep = e->getBoolAttribute ("maySleep", true);
             t.arm = false;
 
             t.clearTake();
@@ -1273,6 +1334,8 @@ public:
 private:
     TimeSliceThread diskThread { "DTM Disk" };
     TimeSliceThread writerThread { "DTM Writer" };
+    static constexpr int kMaxIo = 64;
+    std::atomic<int> preparedBlock { 0 };
     AudioBuffer<float> master;
     MidiBuffer liveMidi;
     bool deviceRunning = false;

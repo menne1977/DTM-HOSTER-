@@ -116,6 +116,7 @@ static void panSliderSetup (Slider& s)
     };
     s.setDoubleClickReturnValue (true, 0.0);
     s.setTooltip ("Panorama in Prozent - Doppelklick: Mitte");
+    s.updateText();
 }
 
 class DTMLookAndFeel : public LookAndFeel_V4
@@ -787,6 +788,7 @@ public:
         meter.source = [this] { return std::make_pair (track.levelL.load(), track.levelR.load()); };
 
         addAndMakeVisible (takeLabel);
+        takeLabel.setTooltip ("Last des Plugins dieser Spur. \"ruht\" = kein Signal, das Plugin wird nicht gerechnet und wacht beim Spielen sofort auf.");
         takeLabel.setColour (Label::textColourId, Colours::grey);
 
         refreshAll();
@@ -838,7 +840,15 @@ public:
     void tick()
     {
         meter.update();
-        takeLabel.setText (track.hasTake.load() ? "Aufnahme vorhanden" : "", dontSendNotification);
+        track.editorOpen = win != nullptr;
+        if (++cpuTick % 10 == 0)
+        {
+            String c;
+            if (track.plugin != nullptr)
+                c = track.asleep.load() ? String ("ruht")
+                                        : "CPU " + String (track.cpuLoad.load() * 100.0f, 1) + " %";
+            takeLabel.setText (c, dontSendNotification);
+        }
         if (armBtn.getToggleState() != track.arm.load())
             armBtn.setToggleState (track.arm.load(), dontSendNotification);
     }
@@ -921,6 +931,7 @@ public:
         m.addItem (3, "Aufnahme im Finder/Explorer zeigen", has);
         m.addSeparator();
         m.addSubMenu ("Spurfarbe", makeColourMenu());
+        m.addItem (4, "Plugin ohne Signal ruhen lassen (spart CPU)", true, track.maySleep.load());
         if (rec) m.addItem (0, "(waehrend der Aufnahme gesperrt)", false);
 
         m.showMenuAsync (PopupMenu::Options(), [safe = SafePointer<TrackStrip> (this)] (int r)
@@ -928,6 +939,7 @@ public:
             if (safe == nullptr || r == 0) return;
             auto& self = *safe;
             if (r >= 1000) { self.applyColourChoice (r); return; }
+            if (r == 4) { self.track.maySleep = ! self.track.maySleep.load(); self.engine.saveSetup(); return; }
             if (r == 3) { self.track.takeFile.revealToUser(); return; }
             if (r == 1) { self.engine.deleteTake (self.idx, false); self.lane.repaint(); self.engine.saveSetup(); return; }
             if (r == 2)
@@ -1024,6 +1036,7 @@ private:
     WaveLane lane;
     LevelMeter meter;
     Label takeLabel;
+    int cpuTick = 0;
     std::unique_ptr<PluginWindow> win;
 };
 
@@ -2007,7 +2020,7 @@ class DTMHosterApp : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "DTM Hoster"; }
-    const String getApplicationVersion() override { return "0.9.0"; }
+    const String getApplicationVersion() override { return "0.10.0"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
