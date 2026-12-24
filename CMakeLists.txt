@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(DTMHoster VERSION 0.10.0)
+project(DTMHoster VERSION 0.11.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,7 +42,7 @@ target_compile_definitions(DTMHoster PRIVATE
     JUCE_MODAL_LOOPS_PERMITTED=1
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_APPLICATION_NAME_STRING="DTM Hoster"
-    JUCE_APPLICATION_VERSION_STRING="0.10.0")
+    JUCE_APPLICATION_VERSION_STRING="0.11.0")
 
 if(APPLE)
     target_compile_definitions(DTMHoster PRIVATE JUCE_PLUGINHOST_AU=1)
@@ -52,14 +52,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND DEFINED DTM_NO_ALSA)
     target_compile_definitions(DTMHoster PRIVATE JUCE_ALSA=0 JUCE_JACK=0)
 endif()
 
-# Windows: ASIO nur, wenn das ASIO-SDK im Ordner "asiosdk" liegt (Lizenz von Steinberg)
+# Windows: ASIO (Dateien aus dem Steinberg ASIO SDK, verwendet unter GPLv3 - siehe asiosdk/LICENSE.txt)
 if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/asiosdk/common/asio.h")
     message(STATUS "ASIO-SDK gefunden - ASIO aktiv")
     target_compile_definitions(DTMHoster PRIVATE JUCE_ASIO=1)
     target_include_directories(DTMHoster PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/asiosdk/common"
-        "${CMAKE_CURRENT_SOURCE_DIR}/asiosdk/host"
-        "${CMAKE_CURRENT_SOURCE_DIR}/asiosdk/host/pc")
+        "${CMAKE_CURRENT_SOURCE_DIR}/asiosdk/common")
 endif()
 
 target_link_libraries(DTMHoster PRIVATE
@@ -71,3 +69,27 @@ target_link_libraries(DTMHoster PRIVATE
     PUBLIC
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags)
+
+
+# Automatische Tests (nur mit -DDTM_TESTS=ON)
+option(DTM_TESTS "Tests bauen" OFF)
+if(DTM_TESTS)
+    function(dtm_test name)
+        juce_add_console_app(${name})
+        target_sources(${name} PRIVATE tests/${name}.cpp)
+        target_compile_definitions(${name} PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
+            JUCE_USE_LAME_AUDIO_FORMAT=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_VST3_CAN_REPLACE_VST2=0)
+        target_link_libraries(${name} PRIVATE juce::juce_audio_utils juce::juce_gui_extra juce::juce_recommended_config_flags)
+        if(WIN32)
+            target_compile_definitions(${name} PRIVATE JUCE_ASIO=1)
+            target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/asiosdk/common")
+        endif()
+    endfunction()
+    if(WIN32)
+        add_library(testasio SHARED tests/testasio.cpp tests/testasio.def)
+        dtm_test(asio_test)
+    else()
+        dtm_test(bruecke_test)
+        dtm_test(zwei_interfaces_test)
+    endif()
+endif()

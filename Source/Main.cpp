@@ -715,6 +715,8 @@ private:
 class TrackStrip : public Component
 {
 public:
+    static constexpr int kMissingId = 9999;
+
     TrackStrip (Engine& e, int i, View& v, std::function<void (int64)> seek, std::function<void()> showPluginList)
         : engine (e), idx (i), track (*e.tracks[i]), openList (std::move (showPluginList)),
           lane (e, *e.tracks[i], v, i, std::move (seek))
@@ -750,10 +752,13 @@ public:
         addAndMakeVisible (inputBox);
         inputBox.onChange = [this]
         {
+            // 100 + k = mono, 200 + k = stereo; ab kSecondIn das zweite Interface
             const int id = inputBox.getSelectedId();
-            if (id == 1) { track.inCh = -1; track.stereoIn = false; }
-            else if (id >= 200) { track.inCh = id - 200; track.stereoIn = true; }
-            else { track.inCh = id - 100; track.stereoIn = false; }
+            if (id <= 0 || id == kMissingId) return;
+            const int base = id >= kSecondIn ? kSecondIn : 0, rest = id - base;
+            if (id == 1) { track.stereoIn = false; track.inCh = -1; }
+            else if (rest >= 200) { track.inCh = base + rest - 200; track.stereoIn = true; }
+            else { track.stereoIn = false; track.inCh = base + rest - 100; }
         };
 
         addAndMakeVisible (midiBtn);
@@ -798,21 +803,42 @@ public:
 
     void refreshInputs()
     {
-        auto names = engine.getInputNames();
+        const auto names = engine.getInputNames();
+        const auto names2 = engine.second.getInputNames();
+        const bool two = engine.second.isEnabled() && ! names2.isEmpty();
         inputBox.clear (dontSendNotification);
         inputBox.addItem ("Kein Eingang", 1);
-        for (int k = 0; k < names.size(); ++k)
-            inputBox.addItem ("Mono: " + names[k], 100 + k);
-        for (int k = 0; k + 1 < names.size(); k += 2)
-            inputBox.addItem ("Stereo: " + names[k] + " + " + names[k + 1], 200 + k);
 
-        int id = 1;
-        const int ic = track.inCh.load();
-        if (ic >= 0 && ic < names.size())
-            id = track.stereoIn.load() ? 200 + ic : 100 + ic;
-        else
+        auto addAll = [this] (const StringArray& n, int base, const String& prefix)
         {
-            track.inCh = -1; track.stereoIn = false;
+            for (int k = 0; k < n.size(); ++k)
+                inputBox.addItem (prefix + "Mono: " + n[k], base + 100 + k);
+            for (int k = 0; k + 1 < n.size(); k += 2)
+                inputBox.addItem (prefix + "Stereo: " + n[k] + " + " + n[k + 1], base + 200 + k);
+        };
+        String mainName;
+        if (auto* dev = engine.deviceManager.getCurrentAudioDevice()) mainName = dev->getName();
+        if (two) inputBox.addSectionHeading ("1: " + mainName);
+        addAll (names, 0, two ? "1 " : "");
+        if (two)
+        {
+            inputBox.addSectionHeading ("2: " + engine.second.wantName);
+            addAll (names2, kSecondIn, "2 ");
+        }
+
+        // Eingang gerade nicht da (Interface ab)? Auswahl behalten, sie gilt wieder nach dem Anstecken
+        const int ic = track.inCh.load();
+        int id = 1;
+        if (ic >= 0)
+        {
+            const bool sec = ic >= kSecondIn;
+            const int k = sec ? ic - kSecondIn : ic;
+            id = (sec ? kSecondIn : 0) + (track.stereoIn.load() ? 200 : 100) + k;
+            if (inputBox.indexOfItemId (id) < 0)
+            {
+                inputBox.addItem ("(nicht verbunden: " + String (sec ? "2. Interface, " : "") + "Eingang " + String (k + 1) + ")", kMissingId);
+                id = kMissingId;
+            }
         }
         inputBox.setSelectedId (id, dontSendNotification);
     }
@@ -1041,6 +1067,170 @@ private:
 };
 
 //==============================================================================
+// Reiter "Zweites Interface" im Audio-Fenster
+class SecondPanel : public Component, private Timer
+{
+public:
+    SecondPanel (Engine& e, std::function<void()> changed) : engine (e), onChanged (std::move (changed))
+    {
+        auto text = [this] (Label& l, const String& t, float h, Colour c)
+        {
+            l.setText (t, dontSendNotification);
+            l.setFont (FontOptions (h));
+            l.setColour (Label::textColourId, c);
+            l.setJustificationType (Justification::topLeft);
+            l.setMinimumHorizontalScale (1.0f);
+            addAndMakeVisible (l);
+        };
+        text (intro, "Hier kannst du ein zweites Interface dazunehmen, damit ihr mehr Eingaenge habt. Seine Eingaenge "
+                     "erscheinen in jeder Spur mit einer 2 davor. Ausgang und Takt bleiben beim Haupt-Interface; "
+                     "die beiden Takte gleicht das Programm laufend an.", 14.0f, theme().text);
+        text (devLabel, "Interface:", 14.0f, theme().text);
+        text (bufLabel, "Puffer:", 14.0f, theme().text);
+        text (info, "", 14.0f, theme().text);
+        text (hint, "Eingaenge am Haupt-Interface haben etwas weniger Verzoegerung. Wer beim Spielen am empfindlichsten ist, "
+                    "sollte dort einstecken. Beide Interfaces am besten auf dieselbe Samplerate stellen.", 13.0f, theme().dim);
+
+        addAndMakeVisible (devBox);
+        devBox.onChange = [this]
+        {
+            const int id = devBox.getSelectedId();
+            if (id <= 0) return;
+            if (id == 1) engine.second.disable();
+            else
+            {
+                const auto& en = entries.getReference (id - 2);
+                engine.second.wantType = en.type;
+                engine.second.wantName = en.name;
+            }
+            reopen();
+        };
+
+        addAndMakeVisible (bufBox);
+        bufBox.addItem ("wie Haupt-Interface", 1);
+        for (int b : { 32, 64, 128, 256, 512, 1024 }) bufBox.addItem (String (b), b);
+        bufBox.setSelectedId (engine.second.wantBuffer > 0 ? engine.second.wantBuffer : 1, dontSendNotification);
+        bufBox.onChange = [this]
+        {
+            const int id = bufBox.getSelectedId();
+            engine.second.wantBuffer = id <= 1 ? 0 : id;
+            reopen();
+        };
+
+        addAndMakeVisible (outBtn);
+        outBtn.setButtonText ("Master auch auf diesem Interface ausgeben (z. B. zweiter Kopfhoerer)");
+        outBtn.setToggleState (engine.second.wantOutput, dontSendNotification);
+        outBtn.onClick = [this] { engine.second.wantOutput = outBtn.getToggleState(); reopen(); };
+
+        addAndMakeVisible (againBtn);
+        againBtn.setButtonText ("Neu verbinden");
+        againBtn.onClick = [this] { fillDevices(); reopen(); };
+
+        addAndMakeVisible (panelBtn);
+        panelBtn.setButtonText ("Treiber-Einstellungen");
+        panelBtn.onClick = [this]
+        {
+            auto* d = engine.second.getDevice();
+            if (d != nullptr && d->hasControlPanel() && d->showControlPanel()) reopen();
+        };
+
+        fillDevices();
+        timerCallback();
+        startTimerHz (3);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (18, 14);
+        intro.setBounds (r.removeFromTop (62));
+        r.removeFromTop (8);
+        auto row = r.removeFromTop (28);
+        devLabel.setBounds (row.removeFromLeft (80).translated (0, 4)); devBox.setBounds (row);
+        r.removeFromTop (8);
+        row = r.removeFromTop (28);
+        bufLabel.setBounds (row.removeFromLeft (80).translated (0, 4)); bufBox.setBounds (row.removeFromLeft (190));
+        r.removeFromTop (8);
+        outBtn.setBounds (r.removeFromTop (28));
+        r.removeFromTop (8);
+        row = r.removeFromTop (30);
+        againBtn.setBounds (row.removeFromLeft (150)); row.removeFromLeft (10);
+        panelBtn.setBounds (row.removeFromLeft (190));
+        r.removeFromTop (14);
+        info.setBounds (r.removeFromTop (150));
+        r.removeFromTop (6);
+        hint.setBounds (r.removeFromTop (60));
+    }
+
+private:
+    void fillDevices()
+    {
+        const auto cur = engine.deviceManager.getAudioDeviceSetup();
+        entries = engine.second.listDevices (engine.deviceManager.getCurrentAudioDeviceType(), cur.inputDeviceName, cur.outputDeviceName);
+        devBox.clear (dontSendNotification);
+        devBox.addItem ("Aus (nur ein Interface)", 1);
+        int sel = 1;
+        String lastType;
+        for (int i = 0; i < entries.size(); ++i)
+        {
+            const auto& en = entries.getReference (i);
+            if (en.type != lastType) { devBox.addSectionHeading (en.type); lastType = en.type; }
+            devBox.addItem (en.name, i + 2);
+            if (en.type == engine.second.wantType && en.name == engine.second.wantName) sel = i + 2;
+        }
+        if (sel == 1 && engine.second.isEnabled())
+        {
+            entries.add ({ engine.second.wantType, engine.second.wantName });
+            devBox.addItem (engine.second.wantName + " (nicht angeschlossen)", entries.size() + 1);
+            sel = entries.size() + 1;
+        }
+        devBox.setSelectedId (sel, dontSendNotification);
+    }
+
+    void reopen()
+    {
+        if (engine.recording.load())
+        {
+            info.setText ("Waehrend der Aufnahme geht das nicht. Bitte zuerst stoppen.", dontSendNotification);
+            return;
+        }
+        engine.openSecond();
+        if (onChanged) onChanged();
+        timerCallback();
+    }
+
+    void timerCallback() override
+    {
+        auto& s = engine.second;
+        const double sr = jmax (1.0, engine.sampleRate);
+        String t;
+        if (! s.isEnabled()) t = "Aus.";
+        else if (s.isRunning())
+        {
+            t << "Laeuft: " << s.wantName << "\n"
+              << s.getInputNames().size() << " Eingaenge, " << roundToInt (s.getRate()) << " Hz, Puffer " << s.getBlock() << "\n"
+              << "Zusaetzliche Verzoegerung gegenueber dem Haupt-Interface: " << String (1000.0 * s.getExtraDelay() / sr, 1) << " ms\n"
+              << "Takt-Unterschied: " << roundToInt (s.getPpm()) << " ppm (wird ausgeglichen)   Aussetzer: " << s.getDropouts();
+            if (std::abs (s.getPpm()) > 1500.0f)
+                t << "\nDie Takte passen nicht zusammen. Bitte an beiden Interfaces dieselbe Samplerate einstellen.";
+            if (s.isOutputMissing()) t << "\nEin passender Ausgang wurde bei diesem Treiber nicht gefunden.";
+        }
+        else if (s.lastError.isNotEmpty()) t = s.wantName + ": " + s.lastError;
+        else t = s.wantName + ": startet...";
+        info.setText (t, dontSendNotification);
+        panelBtn.setEnabled (s.getDevice() != nullptr && s.getDevice()->hasControlPanel());
+        againBtn.setEnabled (s.isEnabled());
+    }
+
+    Engine& engine;
+    std::function<void()> onChanged;
+    Array<SecondInterface::Entry> entries;
+    Label intro, devLabel, bufLabel, info, hint;
+    ComboBox devBox, bufBox;
+    ToggleButton outBtn;
+    TextButton againBtn, panelBtn;
+};
+
+//==============================================================================
 class MainComponent : public Component, private Timer, private ChangeListener, private ScrollBar::Listener
 {
 public:
@@ -1054,6 +1244,7 @@ public:
         engine.start (const_cast<XmlElement*> (audioState));
         if (setup != nullptr) engine.applySetup (*setup);
         recoveryMessage = engine.recoverAfterCrash();
+        engine.openSecond();
 
         for (int i = 0; i < kMaxTracks; ++i)
         {
@@ -1236,6 +1427,12 @@ public:
         applyTheme();
         startTimerHz (engine.uiEco ? 15 : 30);
         status = "Bereit.";
+       #if JUCE_WINDOWS
+        if (engine.deviceManager.getCurrentAudioDeviceType() != "ASIO")
+            for (auto* t : engine.deviceManager.getAvailableDeviceTypes())
+                if (t->getTypeName() == "ASIO" && ! t->getDeviceNames().isEmpty())
+                    status = "Tipp: Fuer wenig Latenz unter Audio bei \"Audio device type\" ASIO waehlen.";
+       #endif
         lastAutoSave = Time::getMillisecondCounter();
         if (recoveryMessage.isNotEmpty())
         {
@@ -1504,10 +1701,20 @@ private:
                 info = "ACHTUNG: Eingang (" + setupNow.inputDeviceName + ") und Ausgang (" + setupNow.outputDeviceName
                        + ") sind verschiedene Geraete - kostet viel CPU und Latenz. Bitte beides auf das Interface stellen.   " + info;
 
-            // gewuenschtes Interface automatisch wieder nehmen, wenn es (wieder) da ist
-            if (audioDialog == nullptr && ! engine.playing.load() && statusTick % 90 == 0)
-                if (engine.tryReopenPreferred())
-                    status = "Interface wieder verbunden: " + engine.deviceManager.getAudioDeviceSetup().outputDeviceName;
+            if (engine.second.isEnabled())
+            {
+                info << "   |   2: " << engine.second.wantName << " ";
+                if (engine.second.isRunning())
+                    info << "+" << String (1000.0 * engine.second.getExtraDelay() / jmax (1.0, engine.sampleRate), 1) << " ms";
+                else
+                    info << "(" << (engine.second.lastError.isNotEmpty() ? engine.second.lastError : String ("startet...")) << ")";
+            }
+            if (engine.diskDrops.load() > 0)
+                info = "ACHTUNG: Die Festplatte kam bei der letzten Aufnahme nicht mit, es fehlen Stuecke.   " + info;
+            if (engine.takeRateMismatch())
+                info = "ACHTUNG: Die Aufnahmen haben eine andere Samplerate als das Interface und klingen zu schnell oder zu langsam. Bitte die Samplerate umstellen.   " + info;
+
+            watchInterfaces();
             statusLabel.setText (info + "   |   " + status, dontSendNotification);
         }
     }
@@ -1581,6 +1788,7 @@ private:
 
     void seekTo (int64 samples)
     {
+        if (engine.recording.load()) return;      // waehrend der Aufnahme nicht springen
         engine.position = jmax<int64> (0, samples);
     }
 
@@ -1880,12 +2088,78 @@ private:
             });
     }
 
+    // Auswahl fuer das zweite Interface wurde geaendert
+    void secondChanged()
+    {
+        secondDelay = 3000;
+        secondNext = Time::getMillisecondCounter() + secondDelay;
+        refreshDevices();
+        if (auto setup = engine.readSetup())      // sofort sichern
+        {
+            setup->setAttribute ("if2Type", engine.second.wantType);
+            setup->setAttribute ("if2Name", engine.second.wantName);
+            setup->setAttribute ("if2Buffer", engine.second.wantBuffer);
+            setup->setAttribute ("if2Out", engine.second.wantOutput);
+            setup->writeTo (Engine::getSetupFile());
+        }
+    }
+
+    // Interfaces ueberwachen: abgezogene Geraete wieder verbinden, mit wachsender Pause,
+    // weil das Oeffnen eines ASIO-Treibers die Oberflaeche kurz anhaelt
+    void watchInterfaces()
+    {
+        const auto now = Time::getMillisecondCounter();
+        const bool dead = engine.mainLooksDead();
+        if (audioDialog != nullptr || engine.playing.load() || engine.recording.load()) return;
+
+        if (engine.preferredMissing() || (dead && engine.preferredAudio != nullptr))
+        {
+            if (now >= mainNext)
+            {
+                if (engine.tryReopenPreferred())
+                {
+                    status = "Interface wieder verbunden: " + engine.deviceManager.getAudioDeviceSetup().outputDeviceName;
+                    mainDelay = 3000;
+                    secondNext = 0;
+                }
+                else mainDelay = jmin (60000u, mainDelay * 2);
+                mainNext = Time::getMillisecondCounter() + mainDelay;
+            }
+            return;
+        }
+        mainDelay = 3000;
+
+        const bool rateOff = engine.second.isRunning() && std::abs (engine.second.getRate() - engine.sampleRate) > 1.0
+                             && std::abs (secondRateTried - engine.sampleRate) > 1.0;
+        if (engine.secondNeedsReopen() || rateOff)
+        {
+            if (now >= secondNext)
+            {
+                if (rateOff) secondRateTried = engine.sampleRate;
+                if (engine.openSecond().isEmpty() && engine.second.isOpen())
+                {
+                    status = "Zweites Interface verbunden: " + engine.second.wantName;
+                    refreshDevices();
+                    // laeuft es wirklich, wird die Pause unten zurueckgesetzt
+                }
+                secondDelay = jmin (60000u, secondDelay * 2);
+                secondNext = Time::getMillisecondCounter() + secondDelay;
+            }
+        }
+        else if (engine.second.isRunning()) secondDelay = 3000;
+    }
+
     void showAudioSettings()
     {
+        if (audioDialog != nullptr) { audioDialog->toFront (true); return; }
         auto* sel = new AudioDeviceSelectorComponent (engine.deviceManager, 0, 32, 0, 32, true, false, false, false);
-        sel->setSize (560, 520);
+        auto* tabs = new TabbedComponent (TabbedButtonBar::TabsAtTop);
+        tabs->setTabBarDepth (34);
+        tabs->addTab ("1: Haupt-Interface", theme().panel, sel, true);
+        tabs->addTab ("2: Zweites Interface", theme().panel, new SecondPanel (engine, [this] { secondChanged(); }), true);
+        tabs->setSize (600, 560);
         DialogWindow::LaunchOptions o;
-        o.content.setOwned (sel);
+        o.content.setOwned (tabs);
         o.dialogTitle = "Audio-Einstellungen (Interface, Samplerate, Puffer)";
         o.componentToCentreAround = this;
         o.dialogBackgroundColour = theme().panel;
@@ -2009,6 +2283,8 @@ private:
     Array<double> taps;
     String status;
     int statusTick = 0;
+    uint32 mainDelay = 3000, mainNext = 0, secondDelay = 3000, secondNext = 0;
+    double secondRateTried = 0.0;
     int64 lastPos = 0;
     double lastStart = 0.0, lastPps = 0.0;
 
@@ -2020,7 +2296,7 @@ class DTMHosterApp : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "DTM Hoster"; }
-    const String getApplicationVersion() override { return "0.10.0"; }
+    const String getApplicationVersion() override { return "0.11.0"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

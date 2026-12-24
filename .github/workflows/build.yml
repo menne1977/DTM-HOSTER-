@@ -18,6 +18,11 @@ jobs:
           APP=$(find build -name "DTM Hoster.app" -maxdepth 4 | head -1)
           echo "App: $APP"
           codesign --force --deep -s - "$APP" || true
+          # Kurzer Start-Test: die App muss 10 s laufen, ohne abzustuerzen
+          "$APP/Contents/MacOS/DTM Hoster" & PID=$!
+          sleep 10
+          kill -0 $PID || { echo "App ist beim Start abgestuerzt"; exit 1; }
+          kill $PID || true
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/DTM-Hoster-Mac.zip"
       - uses: actions/upload-artifact@v4
@@ -44,8 +49,44 @@ jobs:
           Copy-Item $exe.FullName dist/DTM-Hoster/
           $lame = Get-ChildItem -Path C:\ProgramData\chocolatey -Recurse -Filter lame.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($lame) { Copy-Item $lame.FullName dist/DTM-Hoster/ }
+          # Kurzer Start-Test: die App muss 10 s laufen, ohne abzustuerzen
+          $p = Start-Process $exe.FullName -PassThru
+          Start-Sleep 10
+          if ($p.HasExited) { throw "App ist beim Start abgestuerzt (Code $($p.ExitCode))" }
+          Stop-Process $p
           Compress-Archive -Path dist/DTM-Hoster -DestinationPath dist/DTM-Hoster-Windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: DTM-Hoster-Windows
           path: dist/DTM-Hoster-Windows.zip
+
+  asio-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Konfigurieren
+        run: cmake -B build -DDTM_TESTS=ON
+      - name: Bauen
+        run: cmake --build build --config Release --target testasio asio_test -j 4
+      - name: Zwei Test-Treiber anmelden
+        shell: pwsh
+        run: |
+          $dll = (Get-ChildItem build -Recurse -Filter testasio.dll | Select-Object -First 1).FullName
+          foreach ($n in 1, 2) {
+            $id = "{8E1B6A10-3C55-4C57-9A5E-0D7A11D5000$n}"
+            $k = "HKLM:\SOFTWARE\Classes\CLSID\$id\InprocServer32"
+            New-Item $k -Force | Out-Null
+            Set-ItemProperty $k "(default)" $dll
+            Set-ItemProperty $k "ThreadingModel" "Apartment"
+            $a = "HKLM:\SOFTWARE\ASIO\DTM Test $n"
+            New-Item $a -Force | Out-Null
+            Set-ItemProperty $a "CLSID" $id
+            Set-ItemProperty $a "Description" "DTM Test $n"
+          }
+      - name: Zwei ASIO-Treiber gleichzeitig testen
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $t = (Get-ChildItem build -Recurse -Filter asio_test.exe | Select-Object -First 1).FullName
+          & $t
+          if ($LASTEXITCODE -ne 0) { throw "Test fehlgeschlagen: $LASTEXITCODE" }

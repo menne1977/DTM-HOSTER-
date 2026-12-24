@@ -1,0 +1,4 @@
+LIBRARY testasio
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

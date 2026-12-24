@@ -3,10 +3,12 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_devices/juce_audio_devices.h>
+#include "SecondInterface.h"
 
 using namespace juce;
 
 static constexpr int kMaxTracks = 10;
+static constexpr int kSecondIn = 1000;               // Eingaenge ab hier gehoeren zum zweiten Interface
 
 //==============================================================================
 // Eine Spur: Plugin (Instrument oder Effekt), Eingang, Aufnahme, Wiedergabe
@@ -52,14 +54,16 @@ struct Track
 
     std::unique_ptr<AudioFormatWriter::ThreadedWriter> wetWriter, dryWriter;
     std::atomic<int64> recStartPos { -1 };
+    std::atomic<int> recShift { 0 };               // Latenz-Ausgleich dieser Aufnahme (Samples)
 
     // BufferingAudioSource besitzt den Datei-Leser selbst (sichere Freigabe-Reihenfolge)
     std::unique_ptr<BufferingAudioSource> takeSource;
-    File takeFile, dryFile, recWetFile;
+    File takeFile, dryFile, recWetFile, prevDryFile;
     std::atomic<bool> punchRec { false };
     AudioBuffer<float> takeWork;
     MidiBuffer midiWork;
     int64 takeStart = 0;
+    double takeRate = 0.0;                         // Samplerate der geladenen Aufnahme
     std::atomic<bool> hasTake { false };
     uint32 colourArgb = 0;                 // 0 = Standardfarbe
 
@@ -103,6 +107,7 @@ public:
 
     ~Engine() override
     {
+        second.close();
         deviceManager.removeAudioCallback (this);
         for (auto* t : tracks)
         {
@@ -120,6 +125,7 @@ public:
     // ------------------------------------------------------------------
     OwnedArray<Track> tracks;
     AudioDeviceManager deviceManager;
+    SecondInterface second;                   // zweites Interface (optional)
     AudioPluginFormatManager formatManager;
     KnownPluginList knownPlugins;
     MidiMessageCollector midiCollector;
@@ -151,6 +157,11 @@ public:
     int uiTheme = 0;
     String uiCustomTheme;
     bool uiEco = false;
+
+    // Latenz des Haupt-Interfaces (Samples) und verlorene Schreib-Bloecke
+    std::atomic<int> latIn { 0 }, latOut { 0 };
+    std::atomic<int> diskDrops { 0 };
+    std::atomic<int> callbackCount { 0 };          // zaehlt Audio-Bloecke (Lebenszeichen des Interfaces)
 
     File sessionDir;
     double sampleRate = 44100.0;
@@ -189,6 +200,9 @@ public:
         blockSize = device->getCurrentBufferSizeSamples();
         const int maxBlock = jmax (blockSize, 4096);   // nur eigene Puffer
         preparedBlock = blockSize;                     // Plugins bekommen die echte Puffergroesse
+        latIn = jmax (blockSize, device->getInputLatencyInSamples());
+        latOut = jmax (0, device->getOutputLatencyInSamples());
+        second.mainFormatChanged (sampleRate, blockSize);
 
         master.setSize (2, maxBlock);
         liveMidi.ensureSize (8192);
@@ -214,6 +228,8 @@ public:
                                            float* const* out, int numOut, int n,
                                            const AudioIODeviceCallbackContext&) override
     {
+        ++callbackCount;
+        const int64 now = Time::getHighResolutionTicks();
         ScopedNoDenormals noDenormals;    // wichtig auf Intel-CPUs: sehr kleine Zahlen bremsen sonst stark
         for (int c = 0; c < numOut; ++c)
             if (out[c] != nullptr) FloatVectorOperations::clear (out[c], n);
@@ -221,7 +237,18 @@ public:
         // Plugins sind auf preparedBlock vorbereitet: groessere Bloecke in Stuecken rechnen
         const int maxN = preparedBlock.load();
         if (maxN <= 0) return;
-        if (n <= maxN) { processChunk (in, numIn, out, numOut, n); return; }
+
+        // Eingaenge des zweiten Interfaces, auf den Takt des Haupt-Interfaces umgerechnet
+        const int numSecond = second.pullInputs (n, now);
+        for (int c = 0; c < SecondInterface::kMaxCh; ++c)
+            secondIn[c] = c < numSecond ? second.inputPointer (c) : nullptr;
+
+        if (n <= maxN)
+        {
+            processChunk (in, numIn, out, numOut, n);
+            sendMasterToSecond (out, numOut, n);
+            return;
+        }
 
         const float* ci[kMaxIo] = {};
         float* co[kMaxIo] = {};
@@ -230,8 +257,18 @@ public:
         {
             for (int c = 0; c < ni; ++c) ci[c] = in[c]  != nullptr ? in[c]  + off : nullptr;
             for (int c = 0; c < no; ++c) co[c] = out[c] != nullptr ? out[c] + off : nullptr;
-            processChunk (ci, ni, co, no, jmin (maxN, n - off));
+            const int m = jmin (maxN, n - off);
+            processChunk (ci, ni, co, no, m);
+            for (auto& s : secondIn) if (s != nullptr) s += m;
         }
+        sendMasterToSecond (out, numOut, n);
+    }
+
+    void sendMasterToSecond (float* const* out, int numOut, int n)
+    {
+        const int oc = outCh.load();
+        if (second.isOutputActive() && oc < numOut && out[oc] != nullptr)
+            second.pushMaster (out[oc], oc + 1 < numOut ? out[oc + 1] : nullptr, n, Time::getHighResolutionTicks());
     }
 
     void processChunk (const float* const* in, int numIn, float* const* out, int numOut, int n)
@@ -263,7 +300,8 @@ public:
             const bool armed = t.arm.load();
             const bool take = t.hasTake.load() && t.takeSource != nullptr;
             const bool punchNow = isRec && t.punchRec.load();          // Aufnahme im Punch-Modus
-            const bool playTake = isPlaying && take && (! armed || punchNow);
+            const bool recNow = isRec && t.wetWriter != nullptr;       // nimmt auf, auch wenn Rec an der Spur inzwischen aus ist
+            const bool playTake = isPlaying && take && ((! armed && ! recNow) || punchNow);
             const bool live = ! playTake || punchNow;
 
             const int nch = t.work.getNumChannels();
@@ -272,15 +310,20 @@ public:
 
             const int ic = t.inCh.load();
             const bool st = t.stereoIn.load();
-            const bool haveIn = ic >= 0 && ic < numIn && in[ic] != nullptr;
+            const float* in1 = inputPointer (in, numIn, ic);
+            const float* in2 = st ? inputPointer (in, numIn, ic + 1) : nullptr;
+            if (in2 == nullptr) in2 = in1;
+            const bool haveIn = in1 != nullptr;
 
-            // Bereich in diesem Block, in dem aufgenommen wird
+            // Bereich in diesem Block, in dem aufgenommen wird.
+            // recPos = wohin das Gespielte gehoert: um die Latenz frueher als die laufende Position
+            const int64 recPos = pos - t.recShift.load();
             int recA = 0, recB = n;
-            if (pos < 0) recA = (int) jmin<int64> (-pos, n);
+            if (recPos < 0) recA = (int) jmin<int64> (-recPos, n);
             if (punchNow)
             {
-                recA = jmax (recA, (int) jlimit<int64> (0, n, punchIn.load() - pos));
-                recB = (int) jlimit<int64> (0, n, punchOut.load() - pos);
+                recA = jmax (recA, (int) jlimit<int64> (0, n, punchIn.load() - recPos));
+                recB = (int) jlimit<int64> (0, n, punchOut.load() - recPos);
             }
             const int recCnt = jmax (0, recB - recA);
 
@@ -288,16 +331,18 @@ public:
             {
                 if (haveIn)
                 {
-                    FloatVectorOperations::copy (buf.getWritePointer (0), in[ic], n);
-                    const int ic2 = (st && ic + 1 < numIn && in[ic + 1] != nullptr) ? ic + 1 : ic;
+                    FloatVectorOperations::copy (buf.getWritePointer (0), in1, n);
                     if (nch > 1)
-                        FloatVectorOperations::copy (buf.getWritePointer (1), in[ic2], n);
+                        FloatVectorOperations::copy (buf.getWritePointer (1), in2, n);
                 }
 
-                if (t.dryWriter != nullptr && haveIn && isRec && recCnt > 0)
+                if (t.dryWriter != nullptr && isRec && recCnt > 0)
                 {
-                    const float* ch[2] = { in[ic] + recA, (st && ic + 1 < numIn && in[ic + 1] != nullptr) ? in[ic + 1] + recA : in[ic] + recA };
-                    t.dryWriter->write (ch, recCnt);
+                    // Eingang kurz weg? Stille schreiben, damit die Aufnahme nicht verrutscht
+                    const float* z = t.takeWork.getReadPointer (0);
+                    if (! haveIn) t.takeWork.clear (0, n);
+                    const float* ch[2] = { (haveIn ? in1 : z) + recA, (haveIn ? in2 : z) + recA };
+                    if (! t.dryWriter->write (ch, recCnt)) ++diskDrops;
                 }
 
                 if (t.plugin != nullptr)
@@ -307,7 +352,7 @@ public:
 
                     // Ruhe: Eingang still, kein MIDI, Fenster zu, keine Aufnahme UND Ausgang schon laenger still
                     const float quiet = 1.0e-4f;    // -80 dB
-                    const bool idle = t.maySleep.load() && ! t.editorOpen.load() && ! (isRec && armed)
+                    const bool idle = t.maySleep.load() && ! t.editorOpen.load() && ! (isRec && (armed || recNow))
                                       && t.midiWork.isEmpty() && (! haveIn || buf.getMagnitude (0, n) < quiet);
                     if (! idle) t.silentSamples = 0;
                     const bool usesMidi = t.midiOn.load() || t.instrument.load();
@@ -343,6 +388,31 @@ public:
                 t.cpuLoad = 0.0f;       // Aufnahme laeuft ab, Plugin wird nicht gerechnet
             }
 
+            // Nass-Aufnahme (nach Plugin, vor Fader) + Wellenform.
+            // Vor der Wiedergabe: beim Punch wird buf danach teilweise mit der alten Aufnahme ueberschrieben
+            if (t.wetWriter != nullptr && isRec && live && recCnt > 0)
+            {
+                if (t.recStartPos.load() < 0)
+                {
+                    t.recStartPos = recPos + recA;
+                    const int b0 = (int) ((recPos + recA) >> kPeakShift);
+                    t.peakStart = (punchNow && take) ? jmin (t.peakStart.load(), b0) : b0;
+                }
+                const float* ch[2] = { buf.getReadPointer (0) + recA, buf.getReadPointer (jmin (1, nch - 1)) + recA };
+                if (! t.wetWriter->write (ch, recCnt)) ++diskDrops;
+
+                const float* l = ch[0];
+                const float* r = ch[1];
+                for (int i = 0; i < recCnt; ++i)
+                {
+                    const int64 bin = (recPos + recA + i) >> kPeakShift;
+                    if (bin >= kPeakCap) break;
+                    const float v = jmax (std::abs (l[i]), std::abs (r[i]));
+                    if (v > t.peaks[(size_t) bin]) t.peaks[(size_t) bin] = v;
+                    if (bin + 1 > t.peakEnd.load()) t.peakEnd = (int) bin + 1;
+                }
+            }
+
             if (playTake)
             {
                 // Bei Punch-Aufnahme in einen Hilfspuffer, sonst direkt in die Spur
@@ -371,29 +441,6 @@ public:
                         if (a > 0) FloatVectorOperations::copy (buf.getWritePointer (c), tgt.getReadPointer (c), a);
                         if (b < n) FloatVectorOperations::copy (buf.getWritePointer (c) + b, tgt.getReadPointer (c) + b, n - b);
                     }
-                }
-            }
-
-            // Nass-Aufnahme (nach Plugin, vor Fader) + Wellenform
-            if (t.wetWriter != nullptr && isRec && live && recCnt > 0)
-            {
-                if (t.recStartPos.load() < 0)
-                {
-                    t.recStartPos = pos + recA;
-                    t.peakStart = (int) ((pos + recA) >> kPeakShift);
-                }
-                const float* ch[2] = { buf.getReadPointer (0) + recA, buf.getReadPointer (jmin (1, nch - 1)) + recA };
-                t.wetWriter->write (ch, recCnt);
-
-                const float* l = ch[0];
-                const float* r = ch[1];
-                for (int i = 0; i < recCnt; ++i)
-                {
-                    const int64 bin = (pos + recA + i) >> kPeakShift;
-                    if (bin >= kPeakCap) break;
-                    const float v = jmax (std::abs (l[i]), std::abs (r[i]));
-                    if (v > t.peaks[(size_t) bin]) t.peaks[(size_t) bin] = v;
-                    if (bin + 1 > t.peakEnd.load()) t.peakEnd = (int) bin + 1;
                 }
             }
 
@@ -435,6 +482,24 @@ public:
 
         if (isPlaying)
             position += n;
+    }
+
+    // Eingang des Haupt-Interfaces (0..) oder des zweiten Interfaces (ab kSecondIn)
+    const float* inputPointer (const float* const* in, int numIn, int ch) const
+    {
+        if (ch >= kSecondIn) return ch - kSecondIn < SecondInterface::kMaxCh ? secondIn[ch - kSecondIn] : nullptr;
+        return ch >= 0 && ch < numIn ? in[ch] : nullptr;
+    }
+
+    // Wie viel spaeter kommt das Gespielte an, als die Musik im Kopfhoerer zu hoeren war?
+    int recordingShift (const Track& t) const
+    {
+        int s = latOut.load();
+        const int ic = t.inCh.load();
+        if (ic >= kSecondIn)  s += second.getTotalInputLatency (blockSize);
+        else if (ic >= 0)     s += latIn.load();
+        if (t.plugin != nullptr) s += jmax (0, t.plugin->getLatencySamples());
+        return jlimit (0, (int) (sampleRate * 0.5), s);
     }
 
     //==============================================================================
@@ -526,9 +591,11 @@ public:
         if (wasRec) finishRecording();
     }
 
-    void toStart() { position = 0; }
+    // waehrend der Aufnahme nicht springen: sonst sitzt die Aufnahme danach an der falschen Stelle
+    void toStart() { if (! recording.load()) position = 0; }
     void skip (double seconds)
     {
+        if (recording.load()) return;
         const int64 p = position.load() + (int64) (seconds * sampleRate);
         position = jmax<int64> (0, p);
     }
@@ -563,8 +630,9 @@ public:
             const bool dryStereo = t.stereoIn.load();
 
             const String tag = punch ? "_punch" : "";
-            auto wetFile = sessionDir.getChildFile (base + tag + "_nass.wav");
-            auto dryFile = sessionDir.getChildFile (base + tag + "_trocken.wav");
+            // nie an eine vorhandene Datei anhaengen (zwei Aufnahmen in derselben Sekunde / gleiche Uhrzeit am naechsten Tag)
+            auto wetFile = sessionDir.getNonexistentChildFile (base + tag + "_nass", ".wav", false);
+            auto dryFile = sessionDir.getNonexistentChildFile (base + tag + "_trocken", ".wav", false);
 
             std::unique_ptr<AudioFormatWriter::ThreadedWriter> wetW, dryW;
             if (auto os = wetFile.createOutputStream())
@@ -575,7 +643,7 @@ public:
                     if (auto* w = wav.createWriterFor (os.get(), sampleRate, dryStereo ? 2 : 1, 24, {}, 0))
                     { os.release(); dryW.reset (new AudioFormatWriter::ThreadedWriter (w, writerThread, 65536)); }
 
-            if (wetW == nullptr) return "Aufnahmedatei kann nicht erstellt werden.";
+            if (wetW == nullptr) { finishRecording(); return "Aufnahmedatei kann nicht erstellt werden: " + wetFile.getFullPathName(); }
 
             if (! punch)
             {
@@ -595,9 +663,11 @@ public:
             const SpinLock::ScopedLockType sl (t.lock);
             t.wetWriter = std::move (wetW);
             t.dryWriter = std::move (dryW);
-            t.recStartPos = punch ? punchIn.load() : -1;
+            t.recStartPos = -1;            // setzt der Audio-Thread beim ersten geschriebenen Sample
+            t.recShift = recordingShift (t);
             t.punchRec = punch;
             t.recWetFile = wetFile;
+            t.prevDryFile = t.dryFile;
             t.dryFile = dryFile;
         }
         // Punch: Vorlauf vor Punch-In; sonst Vorzaehler
@@ -614,6 +684,7 @@ public:
                 position = -(int64) (bars * beatsPerBar.load() * beatLen);
             }
         }
+        diskDrops = 0;
         recording = true;
         playing = true;
         return {};
@@ -642,6 +713,7 @@ public:
             {
                 t.recWetFile.deleteFile();
                 t.dryFile.deleteFile();
+                restoreOldTake (t);
                 continue;
             }
             if (wasPunch) mergePunch (t, start);
@@ -650,12 +722,20 @@ public:
         clearRecoveryMarker();
     }
 
+    // Nichts Neues aufgenommen: alte Aufnahme samt Wellenform wieder zeigen
+    void restoreOldTake (Track& t)
+    {
+        t.dryFile = t.prevDryFile;
+        if (t.hasTake.load() && t.takeFile.existsAsFile())
+            loadTake (t, File (t.takeFile), t.takeStart, true);
+    }
+
     // Punch-Aufnahme in die vorhandene Aufnahme einfuegen (mit kurzen Ueberblendungen)
     void mergePunch (Track& t, int64 nStart)
     {
         WavAudioFormat wav;
         auto rn = openWav (t.recWetFile);
-        if (rn == nullptr || rn->lengthInSamples <= 0) { rn.reset(); t.recWetFile.deleteFile(); t.dryFile.deleteFile(); return; }
+        if (rn == nullptr || rn->lengthInSamples <= 0) { rn.reset(); t.recWetFile.deleteFile(); t.dryFile.deleteFile(); restoreOldTake (t); return; }
         const int64 nLen = rn->lengthInSamples;
 
         const bool hadTake = t.hasTake.load() && t.takeFile.existsAsFile();
@@ -666,13 +746,13 @@ public:
 
         const int64 oStart = t.takeStart, oLen = ro->lengthInSamples;
         const int64 tStart = jmin (oStart, nStart), tEnd = jmax (oStart + oLen, nStart + nLen);
-        const String nm = t.recWetFile.getFileNameWithoutExtension().replace ("_punch_nass", "") + "_zusammen_nass.wav";
-        File merged = sessionDir.getChildFile (nm);
+        const String nm = t.recWetFile.getFileNameWithoutExtension().replace ("_punch_nass", "") + "_zusammen_nass";
+        File merged = sessionDir.getNonexistentChildFile (nm, ".wav", false);
 
         std::unique_ptr<FileOutputStream> os (merged.createOutputStream());
-        if (os == nullptr) return;
+        if (os == nullptr) { ro.reset(); rn.reset(); restoreOldTake (t); return; }
         std::unique_ptr<AudioFormatWriter> w (wav.createWriterFor (os.get(), sampleRate, 2, 24, {}, 0));
-        if (w == nullptr) return;
+        if (w == nullptr) { ro.reset(); rn.reset(); restoreOldTake (t); return; }
         os.release();
 
         const int chunk = 32768;
@@ -744,6 +824,7 @@ public:
             }
         }
 
+        t.takeRate = reader->sampleRate;
         auto* rs = new AudioFormatReaderSource (reader.release(), true);
         auto bs = std::make_unique<BufferingAudioSource> (rs, diskThread, true, 65536, 2);
         bs->prepareToPlay (jmax (blockSize, 4096), sampleRate);
@@ -848,23 +929,55 @@ public:
     }
 
     //==============================================================================
+    // Liefert das Haupt-Interface seit 3 s nichts mehr? (Kabel ab, Treiber haengt)
+    bool mainLooksDead()
+    {
+        const auto now = Time::getMillisecondCounter();
+        const int c = callbackCount.load();
+        if (c != seenCallbacks || seenAt == 0) { seenCallbacks = c; seenAt = now; }
+        return now - seenAt > 3000u;
+    }
+
     // Gewuenschtes Interface wieder oeffnen, sobald es verfuegbar ist
-    bool tryReopenPreferred()
+    bool preferredMissing() const
     {
         if (preferredAudio == nullptr) return false;
         const String wantOut = preferredAudio->getStringAttribute ("audioOutputDeviceName");
         const String wantIn  = preferredAudio->getStringAttribute ("audioInputDeviceName");
-        auto cur = deviceManager.getAudioDeviceSetup();
-        if (wantOut.isEmpty() || (cur.outputDeviceName == wantOut && (wantIn.isEmpty() || cur.inputDeviceName == wantIn)))
-            return false;
+        if (wantOut.isEmpty()) return false;
+        auto* dev = deviceManager.getCurrentAudioDevice();
+        const String wantType = preferredAudio->getStringAttribute ("deviceType");
+        const auto cur = deviceManager.getAudioDeviceSetup();
+        return dev == nullptr || ! dev->isPlaying() || (seenAt != 0 && Time::getMillisecondCounter() - seenAt > 3000u)
+               || (wantType.isNotEmpty() && dev->getTypeName() != wantType)
+               || cur.outputDeviceName != wantOut || (wantIn.isNotEmpty() && cur.inputDeviceName != wantIn);
+    }
 
-        auto* type = deviceManager.getCurrentDeviceTypeObject();
+    bool tryReopenPreferred()
+    {
+        if (! preferredMissing()) return false;
+        const String wantOut = preferredAudio->getStringAttribute ("audioOutputDeviceName");
+        const String wantIn  = preferredAudio->getStringAttribute ("audioInputDeviceName");
+        const String oldType = deviceManager.getCurrentAudioDeviceType();
+        const String wantType = preferredAudio->getStringAttribute ("deviceType", oldType);
+        const auto old = deviceManager.getAudioDeviceSetup();
+        const bool hadDevice = deviceManager.getCurrentAudioDevice() != nullptr;
+
+        AudioIODeviceType* type = nullptr;
+        for (auto* t : deviceManager.getAvailableDeviceTypes())
+            if (t->getTypeName() == wantType) type = t;
         if (type == nullptr) return false;
         type->scanForDevices();
         if (! type->getDeviceNames (false).contains (wantOut)) return false;
         if (wantIn.isNotEmpty() && ! type->getDeviceNames (true).contains (wantIn)) return false;
 
-        AudioDeviceManager::AudioDeviceSetup st = cur;
+        // nicht zweimal dasselbe Geraet oeffnen
+        if (second.isOpen() && second.wantType == wantType && (second.wantName == wantOut || second.wantName == wantIn)) second.close();
+
+        if (wantType != oldType) deviceManager.setCurrentAudioDeviceType (wantType, true);
+        if (hadDevice && wantType == oldType && old.outputDeviceName == wantOut) deviceManager.closeAudioDevice();   // haengt: ganz neu oeffnen
+
+        AudioDeviceManager::AudioDeviceSetup st;
         st.outputDeviceName = wantOut;
         st.inputDeviceName = wantIn;
         if (preferredAudio->hasAttribute ("audioDeviceRate"))       st.sampleRate = preferredAudio->getDoubleAttribute ("audioDeviceRate");
@@ -874,7 +987,48 @@ public:
         { st.inputChannels.parseString (preferredAudio->getStringAttribute ("audioDeviceInChans"), 2); st.useDefaultInputChannels = false; }
         if (preferredAudio->hasAttribute ("audioDeviceOutChans"))
         { st.outputChannels.parseString (preferredAudio->getStringAttribute ("audioDeviceOutChans"), 2); st.useDefaultOutputChannels = false; }
-        return deviceManager.setAudioDeviceSetup (st, true).isEmpty();
+        const bool ok = deviceManager.setAudioDeviceSetup (st, true).isEmpty();
+        seenAt = 0;
+
+        if (! ok && old.outputDeviceName.isNotEmpty() && ! (oldType == wantType && old.outputDeviceName == wantOut))
+        {
+            // hat nicht geklappt: zurueck zum bisherigen Geraet, damit der Ton nicht wegbleibt
+            if (wantType != oldType) deviceManager.setCurrentAudioDeviceType (oldType, true);
+            deviceManager.setAudioDeviceSetup (old, true);
+        }
+        return ok;
+    }
+
+    //==============================================================================
+    // Zweites Interface oeffnen bzw. neu verbinden (Oberflaechen-Thread)
+    String openSecond()
+    {
+        if (! second.isEnabled()) { second.disable(); return {}; }
+        if (auto* dev = deviceManager.getCurrentAudioDevice())
+        {
+            const auto cur = deviceManager.getAudioDeviceSetup();
+            if (dev->getTypeName() == second.wantType && (cur.inputDeviceName == second.wantName || cur.outputDeviceName == second.wantName))
+            {
+                second.close();
+                return second.lastError = "ist schon das Haupt-Interface";
+            }
+        }
+        return second.open (sampleRate, blockSize);
+    }
+
+    // Muss neu verbunden werden? (Kabel war ab, Samplerate geaendert)
+    bool secondNeedsReopen()
+    {
+        if (! second.isEnabled()) return false;
+        return ! second.isOpen() || second.looksDead();
+    }
+
+    // Aufnahme mit anderer Samplerate als das Interface: wuerde zu schnell/langsam klingen
+    bool takeRateMismatch() const
+    {
+        for (int i = 0; i < jmin (activeTracks.load(), kMaxTracks); ++i)
+            if (tracks[i]->hasTake.load() && tracks[i]->takeRate > 0.0 && std::abs (tracks[i]->takeRate - sampleRate) > 1.0) return true;
+        return false;
     }
 
     StringArray getInputNames() const
@@ -1304,6 +1458,10 @@ public:
         root->setAttribute ("theme", uiTheme);
         root->setAttribute ("customTheme", uiCustomTheme);
         root->setAttribute ("eco", uiEco);
+        root->setAttribute ("if2Type", second.wantType);
+        root->setAttribute ("if2Name", second.wantName);
+        root->setAttribute ("if2Buffer", second.wantBuffer);
+        root->setAttribute ("if2Out", second.wantOutput);
 
         // Lied-Ordner immer mit aktualisieren
         if (isSavedSong()) writeSongFile();
@@ -1325,6 +1483,10 @@ public:
         uiTheme = jlimit (0, 7, root.getIntAttribute ("theme", 0));
         uiCustomTheme = root.getStringAttribute ("customTheme");
         uiEco = root.getBoolAttribute ("eco", false);
+        second.wantType = root.getStringAttribute ("if2Type");
+        second.wantName = root.getStringAttribute ("if2Name");
+        second.wantBuffer = root.getIntAttribute ("if2Buffer", 0);
+        second.wantOutput = root.getBoolAttribute ("if2Out", false);
         const String s = root.getStringAttribute ("session");
         if (s.isNotEmpty()) sessionDir = File (s);
         songName = root.getStringAttribute ("song");
@@ -1336,9 +1498,12 @@ private:
     TimeSliceThread writerThread { "DTM Writer" };
     static constexpr int kMaxIo = 64;
     std::atomic<int> preparedBlock { 0 };
+    const float* secondIn[SecondInterface::kMaxCh] = {};      // nur Audio-Thread
     AudioBuffer<float> master;
     MidiBuffer liveMidi;
     bool deviceRunning = false;
+    int seenCallbacks = 0;
+    uint32 seenAt = 0;
 
     // Klick-Synthese (nur Audio-Thread)
     int clkPos = 0, clkLen = 0, clkType = 0;

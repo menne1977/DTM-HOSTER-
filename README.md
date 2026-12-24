@@ -15,9 +15,26 @@ oder im Terminal: `xattr -cr "/Applications/DTM Hoster.app"`.
 MP3-Export: einmal `brew install lame` im Terminal.
 
 ## Windows
-ASIO (auch fuer ASIO4ALL noetig): Das ASIO-SDK von Steinberg (steinberg.net/developers) entpacken, den Ordner in `asiosdk` umbenennen und ins Repo legen (Datei `asiosdk/common/asio.h`
-muss existieren), dann baut der Workflow mit ASIO. Das Repo dafuer privat lassen.
-Ohne SDK gehen WASAPI-Treiber. MP3: `lame.exe` liegt dem Zip bei oder neben die .exe legen.
+ASIO ist ab Version 0.11 eingebaut (auch fuer ASIO4ALL): "Audio" -> "Audio device type" -> ASIO, dann den Treiber
+des Interfaces waehlen. MP3: `lame.exe` liegt dem Zip bei oder neben die .exe legen.
+
+## Zwei Interfaces gleichzeitig
+"Audio" -> Reiter "2: Zweites Interface" -> Geraet waehlen. In jeder Spur stehen danach die Eingaenge beider Geraete
+(1 = Haupt-Interface, 2 = zweites Interface). Geht auf Mac und Windows, auch mit zwei verschiedenen ASIO-Treibern.
+- Ausgang und Takt bleiben beim Haupt-Interface. Der Takt des zweiten wird laufend angeglichen.
+- Das zweite Interface hat etwas mehr Verzoegerung (bei Puffer 128 und 48 kHz ca. 4,4 ms zusaetzlich).
+- Auf Wunsch kommt der Master auch am zweiten Interface heraus (zweiter Kopfhoerer).
+- Wird es abgezogen, bleibt die Wahl in den Spuren gemerkt; nach dem Anstecken verbindet sich das Programm wieder.
+
+| Beispiel | MOTU M2 | ESI Neva Uno |
+|---|---|---|
+| Eingaenge / Ausgaenge | 2 / 2 | 2 / 2 |
+| Buchsen | 2x Kombi (Mikrofon, Line, Hi-Z) | 1x Kombi (Mikrofon, Line), 1x Klinke (Line, Hi-Z) |
+| Samplerate | 44,1 bis 192 kHz | 44,1 bis 192 kHz |
+| Mac | ohne Treiber | ohne Treiber |
+| Windows | MOTU-Treiber (ASIO) | ESI-Treiber (ASIO 2.0) |
+
+ESI unter Windows: Die Puffergroesse ("Latency") im ESI-Kontrollfeld einstellen, bevor der DTM Hoster startet.
 
 ## Bedienung
 1. "Audio-Einstellungen": Interface, Samplerate, Puffer (klein = wenig Latenz, z. B. 64 oder 128).
@@ -100,3 +117,25 @@ mit scharfer Spur (Rec an der Spur, ohne oben Rec) hoerst du sie live.
 - Rechts neben dem Pegel steht die Last des Plugins jeder Spur bzw. "ruht".
 - Plugins bekommen die echte Puffergroesse statt fest 4096 (spart CPU bei Plugins mit Faltung).
 - Pan zeigt "Mitte" statt "0.00".
+
+## Version 0.11: ASIO und zwei Interfaces
+- ASIO unter Windows eingebaut.
+- Zweites Interface mit eigenem Reiter im Audio-Fenster (siehe oben).
+- Latenz-Ausgleich: Aufnahmen sitzen jetzt genau auf dem Klick und auf den alten Spuren. Vorher lagen sie um die
+  Gesamt-Latenz (rein + raus) zu spaet. Aufnahmen aus aelteren Versionen bleiben unveraendert.
+- Behoben: Eingangs-Wahl der Spuren ging verloren, wenn das Interface beim Start fehlte.
+- Behoben: Zwei Aufnahmen in derselben Sekunde landeten in derselben Datei.
+- Behoben: Punch, der waehrend des Abspielens nach dem In-Punkt gestartet wurde, sass an der falschen Stelle.
+- Behoben: Wellenform war weg, wenn eine Aufnahme im Vorzaehler oder vor dem Punch-In gestoppt wurde.
+- Behoben: Rec an der Spur waehrend der Aufnahme ausschalten riss eine Luecke in die Aufnahme.
+- Springen in der Zeitleiste ist waehrend der Aufnahme gesperrt.
+- Ein haengendes Interface wird erkannt und neu geoeffnet, mit wachsender Pause zwischen den Versuchen.
+- Warnung, wenn Aufnahmen eine andere Samplerate haben als das Interface oder die Festplatte nicht mitkommt.
+
+## Tests
+`cmake -B build -DDTM_TESTS=ON`: Taktabgleich, zwei nachgebaute Interfaces und (Windows, in GitHub Actions)
+zwei echte ASIO-Treiber gleichzeitig.
+
+## Rechtliches
+ASIO is a trademark and software of Steinberg Media Technologies GmbH. Die Dateien in `asiosdk` stammen aus dem
+Steinberg ASIO SDK und werden unter GPLv3 verwendet (siehe `asiosdk/LICENSE.txt`).
