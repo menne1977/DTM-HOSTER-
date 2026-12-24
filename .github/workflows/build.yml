@@ -17,6 +17,7 @@ jobs:
         run: |
           APP=$(find build -name "DTM Hoster.app" -maxdepth 4 | head -1)
           echo "App: $APP"
+          cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
           codesign --force --deep -s - "$APP" || true
           # Kurzer Start-Test: die App muss 10 s laufen, ohne abzustuerzen
           "$APP/Contents/MacOS/DTM Hoster" & PID=$!
@@ -47,6 +48,7 @@ jobs:
           $exe = Get-ChildItem -Path build -Recurse -Filter "DTM Hoster.exe" | Select-Object -First 1
           New-Item -ItemType Directory -Force -Path dist/DTM-Hoster | Out-Null
           Copy-Item $exe.FullName dist/DTM-Hoster/
+          Copy-Item LICENSE dist/DTM-Hoster/LICENSE.txt
           $lame = Get-ChildItem -Path C:\ProgramData\chocolatey -Recurse -Filter lame.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($lame) { Copy-Item $lame.FullName dist/DTM-Hoster/ }
           # Kurzer Start-Test: die App muss 10 s laufen, ohne abzustuerzen

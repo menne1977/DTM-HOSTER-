@@ -136,6 +136,17 @@ mit scharfer Spur (Rec an der Spur, ohne oben Rec) hoerst du sie live.
 `cmake -B build -DDTM_TESTS=ON`: Taktabgleich, zwei nachgebaute Interfaces und (Windows, in GitHub Actions)
 zwei echte ASIO-Treiber gleichzeitig.
 
+## Lizenz
+Copyright (C) 2026 menne1977
+
+DTM Hoster ist freie Software unter der GNU General Public License Version 3 (GPLv3), siehe `LICENSE`.
+Du darfst das Programm nutzen, aendern und weitergeben. Wer es weitergibt, auch veraendert, muss den Quellcode
+unter derselben Lizenz mitgeben. Es gibt keine Garantie.
+
+Mitverwendet:
+- JUCE (juce.com), verwendet unter AGPLv3
+- Steinberg ASIO SDK, verwendet unter GPLv3 (siehe `asiosdk/LICENSE.txt`)
+
 ## Rechtliches
 ASIO is a trademark and software of Steinberg Media Technologies GmbH. Die Dateien in `asiosdk` stammen aus dem
 Steinberg ASIO SDK und werden unter GPLv3 verwendet (siehe `asiosdk/LICENSE.txt`).
