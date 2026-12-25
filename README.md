@@ -150,3 +150,10 @@ Mitverwendet:
 ## Rechtliches
 ASIO is a trademark and software of Steinberg Media Technologies GmbH. Die Dateien in `asiosdk` stammen aus dem
 Steinberg ASIO SDK und werden unter GPLv3 verwendet (siehe `asiosdk/LICENSE.txt`).
+
+## Neu in Version 0.12: Drumcomputer startet mit
+1. DTM Drumcomputer (VST3) in eine Spur laden, Eingang "keiner".
+2. Im Drumcomputer den Schalter **DAW-Sync** anlassen.
+3. "Rec" oder "Play" im DTM Hoster startet den Drumcomputer gleichzeitig, "Stop" haelt ihn an.
+   Tempo und Vorzaehler kommen vom DTM Hoster.
+4. Sollen die Drums mit aufgenommen werden, die Spur scharf schalten (rote Taste).

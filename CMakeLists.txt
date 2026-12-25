@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(DTMHoster VERSION 0.11.0)
+project(DTMHoster VERSION 0.12.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,7 +42,7 @@ target_compile_definitions(DTMHoster PRIVATE
     JUCE_MODAL_LOOPS_PERMITTED=1
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_APPLICATION_NAME_STRING="DTM Hoster"
-    JUCE_APPLICATION_VERSION_STRING="0.11.0")
+    JUCE_APPLICATION_VERSION_STRING="0.12.0")
 
 if(APPLE)
     target_compile_definitions(DTMHoster PRIVATE JUCE_PLUGINHOST_AU=1)
@@ -91,5 +91,6 @@ if(DTM_TESTS)
     else()
         dtm_test(bruecke_test)
         dtm_test(zwei_interfaces_test)
+        dtm_test(sync_test)
     endif()
 endif()

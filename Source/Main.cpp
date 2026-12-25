@@ -2296,7 +2296,7 @@ class DTMHosterApp : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "DTM Hoster"; }
-    const String getApplicationVersion() override { return "0.11.0"; }
+    const String getApplicationVersion() override { return "0.12.0"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

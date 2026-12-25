@@ -84,6 +84,38 @@ struct Track
 };
 
 //==============================================================================
+// Sagt den Plugins Tempo, Takt, Position und ob gerade abgespielt / aufgenommen wird,
+// damit z. B. der DTM Drumcomputer (Schalter "DAW-Sync") gleichzeitig mitstartet.
+// Werte werden nur im Audio-Thread vor den Plugins gesetzt.
+struct HostPlayHead : public AudioPlayHead
+{
+    std::atomic<int64> samples { 0 };
+    std::atomic<double> rate { 44100.0 }, bpm { 100.0 };
+    std::atomic<int> beats { 4 };
+    std::atomic<bool> playing { false }, recording { false };
+
+    Optional<PositionInfo> getPosition() const override
+    {
+        const int64 t = samples.load();
+        const double sr = rate.load(), bp = bpm.load();
+        const int bpb = beats.load();
+        const double q = (double) t / sr * bp / 60.0;      // Viertelnoten ab Liedanfang
+        PositionInfo p;
+        p.setTimeInSamples (t);
+        p.setTimeInSeconds ((double) t / sr);
+        p.setBpm (bp);
+        p.setTimeSignature (TimeSignature { bpb, 4 });
+        p.setPpqPosition (q);
+        p.setPpqPositionOfLastBarStart (std::floor (q / bpb) * bpb);
+        p.setBarCount ((int64) std::floor (q / bpb));
+        // im Vorzaehler (Position < 0) steht der Transport noch
+        p.setIsPlaying (playing.load() && t >= 0);
+        p.setIsRecording (recording.load() && t >= 0);
+        return p;
+    }
+};
+
+//==============================================================================
 class Engine : public AudioIODeviceCallback
 {
 public:
@@ -123,6 +155,7 @@ public:
     }
 
     // ------------------------------------------------------------------
+    HostPlayHead playHead;                    // muss vor den Spuren stehen (wird nach den Plugins zerstoert)
     OwnedArray<Track> tracks;
     AudioDeviceManager deviceManager;
     SecondInterface second;                   // zweites Interface (optional)
@@ -243,23 +276,20 @@ public:
         for (int c = 0; c < SecondInterface::kMaxCh; ++c)
             secondIn[c] = c < numSecond ? second.inputPointer (c) : nullptr;
 
-        if (n <= maxN)
-        {
-            processChunk (in, numIn, out, numOut, n);
-            sendMasterToSecond (out, numOut, n);
-            return;
-        }
-
         const float* ci[kMaxIo] = {};
         float* co[kMaxIo] = {};
         const int ni = jmin (numIn, kMaxIo), no = jmin (numOut, kMaxIo);
-        for (int off = 0; off < n; off += maxN)
+        for (int off = 0; off < n;)
         {
             for (int c = 0; c < ni; ++c) ci[c] = in[c]  != nullptr ? in[c]  + off : nullptr;
             for (int c = 0; c < no; ++c) co[c] = out[c] != nullptr ? out[c] + off : nullptr;
-            const int m = jmin (maxN, n - off);
+            int m = jmin (maxN, n - off);
+            // Ende des Vorzaehlers: Block genau bei Position 0 teilen, damit die Plugins auf der Eins starten
+            const int64 p = position.load();
+            if (playing.load() && p < 0 && p + m > 0) m = (int) -p;
             processChunk (ci, ni, co, no, m);
             for (auto& s : secondIn) if (s != nullptr) s += m;
+            off += m;
         }
         sendMasterToSecond (out, numOut, n);
     }
@@ -285,6 +315,13 @@ public:
         const bool isRec = recording.load();
         const int64 pos = position.load();
         const int active = jmin (activeTracks.load(), kMaxTracks);
+
+        playHead.samples = pos;
+        playHead.rate = sampleRate;
+        playHead.bpm = jmax (20.0, (double) bpm.load());
+        playHead.beats = jmax (1, beatsPerBar.load());
+        playHead.playing = isPlaying;
+        playHead.recording = isRec;
 
         bool anySolo = false;
         for (int ti = 0; ti < active; ++ti)
@@ -353,6 +390,7 @@ public:
                     // Ruhe: Eingang still, kein MIDI, Fenster zu, keine Aufnahme UND Ausgang schon laenger still
                     const float quiet = 1.0e-4f;    // -80 dB
                     const bool idle = t.maySleep.load() && ! t.editorOpen.load() && ! (isRec && (armed || recNow))
+                                      && ! (isPlaying && t.plugin->getTotalNumInputChannels() == 0)   // Sequencer-Plugins muessen Play mitbekommen
                                       && t.midiWork.isEmpty() && (! haveIn || buf.getMagnitude (0, n) < quiet);
                     if (! idle) t.silentSamples = 0;
                     const bool usesMidi = t.midiOn.load() || t.instrument.load();
@@ -494,6 +532,12 @@ public:
     // Wie viel spaeter kommt das Gespielte an, als die Musik im Kopfhoerer zu hoeren war?
     int recordingShift (const Track& t) const
     {
+        // Drumcomputer ohne Eingang: spielt nach dem Transport und nicht "von Hand" zum Gehoerten,
+        // darf also nicht um die Latenz des Interfaces vorgezogen werden
+        if (t.plugin != nullptr && t.plugin->getTotalNumInputChannels() == 0
+             && (! t.midiOn.load() || t.pluginDesc.name == "DTM Drumcomputer"))
+            return jlimit (0, (int) (sampleRate * 0.5), t.plugin->getLatencySamples());
+
         int s = latOut.load();
         const int ic = t.inCh.load();
         if (ic >= kSecondIn)  s += second.getTotalInputLatency (blockSize);
@@ -898,6 +942,7 @@ public:
                                             sampleRate, blockSize);
                 if (haveState && stateCopy.getSize() > 0)
                     inst->setStateInformation (stateCopy.getData(), (int) stateCopy.getSize());
+                inst->setPlayHead (&playHead);
                 inst->prepareToPlay (sampleRate, blockSize);
 
                 auto& t = *tracks[trackIndex];
